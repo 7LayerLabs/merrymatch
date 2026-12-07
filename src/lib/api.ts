@@ -7,6 +7,8 @@ export class ClientError extends Error {
   }
 }
 
+const BASE_PATH = "";
+
 // One call shape for every server action. Retries once on network blips,
 // and turns every failure into a friendly sentence.
 export async function api<T = Record<string, unknown>>(action: string, body: Record<string, unknown> = {}): Promise<T> {
@@ -17,12 +19,12 @@ export async function api<T = Record<string, unknown>>(action: string, body: Rec
   let lastErr: unknown;
   for (let attempt = 0; attempt < 2; attempt++) {
     try {
-      const res = await fetch(`/api/${action}`, { method: "POST", headers, body: JSON.stringify(body) });
+      const res = await fetch(`${BASE_PATH}/api/${action}`, { method: "POST", headers, body: JSON.stringify(body) });
       let data: { ok?: boolean; error?: string; signin?: boolean } & Record<string, unknown>;
       try {
         data = await res.json();
       } catch {
-        throw new ClientError("We couldn't reach Merry Match. Check your connection and try again.", res.status);
+        throw new ClientError("We couldn't reach Sealed Santa. Check your connection and try again.", res.status);
       }
       if (!res.ok || !data.ok) {
         if (res.status >= 500 && attempt === 0) {
@@ -43,5 +45,5 @@ export async function api<T = Record<string, unknown>>(action: string, body: Rec
     }
   }
   if (lastErr instanceof ClientError) throw lastErr;
-  throw new ClientError("We couldn't reach Merry Match. Check your connection and try again.");
+  throw new ClientError("We couldn't reach Sealed Santa. Check your connection and try again.");
 }

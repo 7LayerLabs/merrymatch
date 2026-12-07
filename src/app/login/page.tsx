@@ -17,10 +17,10 @@ export default function LoginPage() {
     <AuthShell>
       <AuthFlow
         heading="Welcome back"
-        sub="Sign in on any phone, tablet or computer. We'll email you a 6-digit code, no password needed."
+        sub="Sign in on any phone, tablet, or computer with Google or a quick 6-digit email code."
       />
       <p className="mt-6 border-t border-[var(--line)] pt-4 text-[12.5px] text-muted">
-        First time here? Open the invite link your organizer texted you. It connects you to the right person.
+        First time here? Open the invite link your organizer shared with you — it connects you straight to your family group.
       </p>
     </AuthShell>
   );

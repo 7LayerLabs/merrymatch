@@ -37,9 +37,10 @@
   --color-ink: var(--ink);
   --color-muted: var(--muted);
   --color-line: var(--line);
-  --font-sans: var(--font-dm-sans), ui-sans-serif, system-ui, sans-serif;
-  --font-display: var(--font-fraunces), ui-serif, Georgia, serif;
-  --font-script: var(--font-last-christmas), var(--font-fraunces), Georgia, serif;
+  --font-sans: var(--font-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-display: var(--font-cormorant), ui-serif, Georgia, serif;
+  --font-engraved: var(--font-cinzel), var(--font-cormorant), Georgia, serif;
+  --font-script: var(--font-berkshire), var(--font-cormorant), Georgia, serif;
 }
 
 html {
@@ -76,22 +77,29 @@ body::before {
 @layer components {
 .font-display {
   font-family: var(--font-display);
-  font-optical-sizing: auto;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.012em;
+  font-variant-numeric: lining-nums tabular-nums;
 }
 
-/* Festive script for the big moments: logo, hero, the name in the envelope. */
+/* Engraved brass railway serif for tickets, eyebrows, stops, and postmarks. */
+.font-engraved {
+  font-family: var(--font-engraved);
+  letter-spacing: 0.14em;
+}
+
+/* Hand-inked calligraphy reserved strictly for signature moments: logo, envelope name, ticket title. */
 .font-script {
-  font-family: var(--font-last-christmas), var(--font-fraunces), Georgia, serif;
-  font-weight: 700;
+  font-family: var(--font-script);
+  font-weight: 400;
   font-style: normal;
-  letter-spacing: 0;
+  letter-spacing: 0.01em;
 }
 
 .eyebrow {
+  font-family: var(--font-engraved);
   font-size: 11px;
   font-weight: 700;
-  letter-spacing: 0.14em;
+  letter-spacing: 0.18em;
   text-transform: uppercase;
 }
 
@@ -151,15 +159,87 @@ body::before {
   to { transform: rotate(360deg); }
 }
 @keyframes twinkle {
-  0%, 100% { transform: scale(0.85) rotate(0deg); opacity: 0.75; }
-  50% { transform: scale(1.1) rotate(20deg); opacity: 1; }
+  0%, 100% { transform: scale(0.85) rotate(0deg); opacity: 0.72; }
+  50% { transform: scale(1.14) rotate(22deg); opacity: 1; }
 }
 @keyframes candy-roll {
   to { background-position: 25.46px 0; }
 }
+@keyframes checker-roll {
+  to { background-position: 36px 0; }
+}
+@keyframes snow-fall {
+  0% {
+    transform: translate3d(0, -10%, 0) rotate(0deg);
+    opacity: 0;
+  }
+  8% {
+    opacity: var(--flake-o, 0.75);
+  }
+  88% {
+    opacity: var(--flake-o, 0.75);
+  }
+  100% {
+    transform: translate3d(var(--flake-drift, 24px), 114%, 0) rotate(var(--flake-spin, 180deg));
+    opacity: 0;
+  }
+}
+@keyframes foil-sweep {
+  0% { transform: translateX(-140%) skewX(-22deg); opacity: 0; }
+  20% { opacity: 0.55; }
+  60% { opacity: 0.55; }
+  100% { transform: translateX(260%) skewX(-22deg); opacity: 0; }
+}
+@keyframes ambient-pan {
+  0%, 100% { transform: translate3d(0px, 0px, 0) scale(1); }
+  33% { transform: translate3d(14px, -10px, 0) scale(1.04); }
+  66% { transform: translate3d(-12px, 8px, 0) scale(0.98); }
+}
+@keyframes aurora-wave {
+  0%, 100% { transform: translate3d(-6%, 0, 0) skewX(-8deg) scaleY(1); opacity: 0.48; }
+  50% { transform: translate3d(6%, -6%, 0) skewX(6deg) scaleY(1.14); opacity: 0.72; }
+}
+@keyframes trees-glide {
+  0% { transform: translate3d(0, 0, 0); }
+  100% { transform: translate3d(-50%, 0, 0); }
+}
+@keyframes steam-rise {
+  0% { transform: translate3d(0, 0, 0) scale(0.45); opacity: 0; }
+  18% { opacity: 0.65; }
+  100% { transform: translate3d(-58px, -34px, 0) scale(1.75); opacity: 0; }
+}
+@keyframes wheel-spin {
+  to { transform: rotate(360deg); }
+}
 @keyframes shimmer {
   0% { background-position: -200% 0; }
   100% { background-position: 200% 0; }
+}
+.checker-roll {
+  animation: checker-roll 2.8s linear infinite;
+}
+.foil-sweep {
+  animation: foil-sweep 4.8s ease-in-out infinite;
+}
+.ambient-pan {
+  animation: ambient-pan 16s ease-in-out infinite;
+}
+.aurora-wave {
+  animation: aurora-wave 11s ease-in-out infinite;
+}
+.trees-glide {
+  animation: trees-glide 18s linear infinite;
+}
+.trees-glide-fast {
+  animation: trees-glide 9.5s linear infinite;
+}
+.steam-puff {
+  animation: steam-rise 2.4s ease-out infinite;
+}
+.wheel-spin {
+  transform-box: fill-box;
+  transform-origin: center;
+  animation: wheel-spin 1.15s linear infinite;
 }
 .skeleton {
   background: linear-gradient(90deg, rgba(33, 67, 55, 0.06), rgba(33, 67, 55, 0.12), rgba(33, 67, 55, 0.06));
@@ -173,5 +253,26 @@ body::before {
     animation-duration: 0.001ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.001ms !important;
+  }
+}
+
+@media print {
+  body {
+    background: #ffffff !important;
+  }
+  body::before,
+  header,
+  nav,
+  .print-hide {
+    display: none !important;
+  }
+  #print-gift-tags {
+    display: grid !important;
+    grid-template-columns: repeat(2, 1fr) !important;
+    gap: 14px !important;
+  }
+  #print-gift-tags > div {
+    break-inside: avoid;
+    box-shadow: none !important;
   }
 }

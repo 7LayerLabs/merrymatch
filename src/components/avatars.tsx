@@ -1,3 +1,7 @@
+"use client";
+
+import { useId } from "react";
+
 /* Christmas characters people can pick as their picture. Flat SVG, drawn on a 48x48 grid. */
 
 export const CHARACTERS = [
@@ -164,15 +168,16 @@ const ART: Record<CharacterKey, React.ReactNode> = {
 
 export function Character({ name, avatar, size = 36 }: { name: string; avatar?: string | null; size?: number }) {
   const c = characterFor(name, avatar);
+  const clipId = useId();
   return (
     <svg viewBox="0 0 48 48" width={size} height={size} className="block" aria-hidden>
       <defs>
-        <clipPath id={`clip-${c.key}`}>
+        <clipPath id={clipId}>
           <circle cx="24" cy="24" r="24" />
         </clipPath>
       </defs>
       <circle cx="24" cy="24" r="24" fill={c.bg} />
-      <g clipPath={`url(#clip-${c.key})`}>{ART[c.key]}</g>
+      <g clipPath={`url(#${clipId})`}>{ART[c.key]}</g>
     </svg>
   );
 }

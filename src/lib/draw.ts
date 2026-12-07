@@ -3,6 +3,128 @@
 export type Pair = { giver: string; recipient: string };
 export type Rule = { from: string; to: string };
 
+export const RULE_REASONS = [
+  "Spouses / Partners",
+  "Same household",
+  "Parent & child",
+  "Siblings",
+] as const;
+
+export type RuleReason = (typeof RULE_REASONS)[number];
+
+export type FairnessResult =
+  | { ok: true; minOptions: number }
+  | { ok: false; code: "FORCED_OUT" | "FORCED_IN" | "IMPOSSIBLE"; personId?: string; reason: string };
+
+export type GroupedRule = {
+  key: string;
+  ids: string[];
+  a: string;
+  b: string;
+  mutual: boolean;
+  reason?: string | null;
+};
+
+/** Groups reciprocal (A->B and B->A) exclusion records into a single clean mutual pair for display. */
+export function groupExclusionRules(
+  rows: Array<{ id: string; fromId: string; toId: string; reason?: string | null }>,
+): GroupedRule[] {
+  const byPair = new Map<string, { ids: string[]; a: string; b: string; dirs: Set<string>; reason?: string | null }>();
+  for (const r of rows) {
+    const [a, b] = r.fromId < r.toId ? [r.fromId, r.toId] : [r.toId, r.fromId];
+    const k = `${a}\u0000${b}`;
+    let entry = byPair.get(k);
+    if (!entry) {
+      entry = { ids: [], a: r.fromId, b: r.toId, dirs: new Set(), reason: r.reason ?? null };
+      byPair.set(k, entry);
+    }
+    entry.ids.push(r.id);
+    entry.dirs.add(`${r.fromId}->${r.toId}`);
+    if (!entry.reason && r.reason) entry.reason = r.reason;
+  }
+  return [...byPair.entries()].map(([k, v]) => ({
+    key: k,
+    ids: v.ids,
+    a: v.a,
+    b: v.b,
+    mutual: v.dirs.size >= 2,
+    reason: v.reason,
+  }));
+}
+
+function seededRandom(seed: number): () => number {
+  let s = seed >>> 0;
+  return () => {
+    s = (s + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(s ^ (s >>> 15), 1 | s);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * Anti-rigging validation for draw restrictions:
+ * - Prevents narrowing any player down to a single forced recipient (or single possible giver) when 4+ players participate.
+ * - Verifies a valid Secret Santa draw remains mathematically possible with the given rules (using a pure deterministic check, safe during SSR/render).
+ */
+export function checkRuleFairness(
+  ids: string[],
+  exclusions: Rule[],
+  noSwapPairs = false,
+  nameOf: (id: string) => string = (id) => id,
+): FairnessResult {
+  if (ids.length < 3) {
+    return { ok: true, minOptions: Math.max(0, ids.length - 1) };
+  }
+  const blocked = blockedSet(exclusions);
+  const minRequired = ids.length >= 4 ? 2 : 1;
+  let minOptions = ids.length - 1;
+
+  for (const g of ids) {
+    const outCount = ids.filter((r) => r !== g && !blocked.has(key(g, r))).length;
+    if (outCount < minOptions) minOptions = outCount;
+    if (outCount < minRequired) {
+      const who = nameOf(g);
+      return {
+        ok: false,
+        code: "FORCED_OUT",
+        personId: g,
+        reason:
+          outCount === 0
+            ? `${who} wouldn't have anyone left to draw.`
+            : `Not allowed — ${who} would only have 1 person left to draw, which would force a rigged match.`,
+      };
+    }
+  }
+
+  for (const r of ids) {
+    const inCount = ids.filter((g) => g !== r && !blocked.has(key(g, r))).length;
+    if (inCount < minRequired) {
+      const who = nameOf(r);
+      return {
+        ok: false,
+        code: "FORCED_IN",
+        personId: r,
+        reason:
+          inCount === 0
+            ? `Nobody would be able to draw ${who}.`
+            : `Not allowed — only 1 person could draw ${who}, which would force a rigged match.`,
+      };
+    }
+  }
+
+  const feasible = runDraw(ids, { exclusions, noSwapPairs, random: seededRandom(0x1225c0de) });
+  if (!feasible.ok) {
+    return {
+      ok: false,
+      code: "IMPOSSIBLE",
+      reason: "Those restrictions leave no valid way to draw everyone fairly.",
+    };
+  }
+
+  return { ok: true, minOptions };
+}
+
 export type DrawOptions = {
   exclusions: Rule[];
   noSwapPairs?: boolean; // forbid A->B and B->A in the same draw

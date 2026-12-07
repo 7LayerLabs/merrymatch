@@ -1,4 +1,4 @@
-// Turns a pasted list (Apple Notes, Google Keep, a text message, a .txt file)
+// Turns a pasted list (Apple Notes, Samsung Notes, Google Keep, iMessage, .txt/.html)
 // into reviewable wishlist rows. Pure function, runs in the browser and on the server.
 
 import { cleanUrl, hostOf } from "./format";
@@ -12,6 +12,7 @@ export type ParsedGift = {
   size: string | null;
   color: string | null;
   store: string | null;
+  note?: string | null;
 };
 
 export type ParsedList = { gifts: ParsedGift[]; avoid: string };
@@ -19,33 +20,45 @@ export type ParsedList = { gifts: ParsedGift[]; avoid: string };
 const URL_RE = /\b((?:https?:\/\/|www\.)[^\s<>"')\]]+)/i;
 // Every link on a line: full links, www links, and bare shop links like "amazon.com/dp/..." or "a.co/d/...".
 const ALL_URLS_RE =
-  /(?:https?:\/\/|www\.)[^\s<>"')\]]+|\b(?:[a-z0-9-]+\.)+(?:com|net|org|co|us|me|to|shop|store|biz|io|ca|uk)\/[^\s<>"')\]]*/gi;
-// Words that share buttons add around a link ("Check out this deal on Amazon: ...").
+  /(?:https?:\/\/|www\.)[^\s<>"')\]]+|\b(?:[a-z0-9-]+\.)+(?:com|net|org|co|us|me|to|shop|store|biz|io|ca|uk|app)\/[^\s<>"')\]]*/gi;
+// Bare domain-only subtitle lines Apple Notes rich link cards paste (e.g. "target.com", "amazon.com", "www.etsy.com").
+const BARE_DOMAIN_RE = /^(?:https?:\/\/)?(?:www\.|m\.|shop\.)?[a-z0-9-]+\.(?:com|net|org|co|us|me|to|shop|store|io|ca|uk)\/?$/i;
+
+// Words that iPhone / Samsung share sheets add around a link ("Check out this deal on Amazon: ...").
 const SHARE_NOISE: RegExp[] = [
   /^(?:hey[,!]?\s+)?check (?:out )?this (?:deal|item|product|listing|out)(?:\s+(?:on|at|from)\s+[^:!\n]{1,30}?)?\s*(?:[:!.-]+\s*|$)/i,
   /^(?:i )?found (?:this|it) on [^:!\n]{1,30}?\s*(?:[:!.-]+\s*|$)/i,
   /^look (?:what|at what) i found(?: on [^:!\n]{1,30}?)?\s*(?:[:!.-]+\s*|$)/i,
   /^(?:shop|buy|get) (?:this|it) (?:on|at) [^:!\n]{1,30}?\s*[:!.-]+\s*/i,
+  /^shared from (?:apple notes|samsung notes|notes|safari)\s*[:!.-]*\s*/i,
   /^amazon\.com\s*:\s*/i,
   /^walmart\.com\s*:\s*/i,
   /\s*:\s*(?:clothing, shoes & jewelry|home & kitchen|toys & games|electronics|beauty & personal care|sports & outdoors|books|tools & home improvement|health & household|video games|kitchen & dining|office products|pet supplies|patio, lawn & garden|automotive|arts, crafts & sewing|baby|grocery & gourmet food|cell phones & accessories|musical instruments)\s*$/i,
-  /\s*[|\-\u2013\u2014]\s*(?:target|walmart\.com|amazon\.com|best buy|etsy|kohl's|macy's|nordstrom|ulta beauty|sephora|lego\.com.*|the home depot|lowe's|costco)\s*$/i,
+  /\s*[|\-\u2013\u2014]\s*(?:target|walmart\.com|amazon\.com|best buy|etsy|kohl's|macy's|nordstrom|ulta beauty|sephora|lego\.com.*|the home depot|lowe's|costco|rei co-op|lululemon)\s*$/i,
 ];
-const PRICE_RE = /\$\s?(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)/;
+
+// Supports "$25", "$24.99", "~$30", "around $40", "$25-$40" (takes first price cleanly)
+const PRICE_RE = /(?:(?:approx\.?|about|around|~)\s*)?\$\s?(\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)(?:\s*(?:-|to|\u2013|\u2014)\s*\$?\s?\d{1,6}(?:,\d{3})*(?:\.\d{1,2})?)?/i;
 const SIZE_RE = /\b(?:size|sz)\s*[:\-]?\s*([A-Za-z0-9./ ]{1,12}?)(?=[,;)\]]|\s{2}|$|\s(?:color|colour|in|-)\b)/i;
 const COLOR_RE = /\b(?:colou?r)\s*[:\-]?\s*([A-Za-z ]{2,20}?)(?=[,;)\]]|$|\s(?:size|sz|-)\b)/i;
-const AVOID_HEAD_RE = /^(please\s+)?(avoid|places (and gifts )?to avoid|stores to avoid|dislikes|things i (don'?t|don’t) like|no thanks|please skip|don'?t (get|buy)|do not (get|buy)|not interested|allergies|allergic)\b.*:?$/i;
+const AVOID_HEAD_RE =
+  /^(please\s+)?(avoid|places (and gifts )?to avoid|stores to avoid|dislikes|things i (don'?t|don’t) like|no thanks|please skip|don'?t (get|buy)|do not (get|buy)|not interested|allergies|allergic|sizes?\s*(?:&|and)\s*notes?)\b.*:?$/i;
 const MD_LINK_RE = /\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/i;
-const BULLET_RE = /^\s*(?:[-*•◦▪‣⁃∙>]+|\d{1,3}[.)]|\[[ xX]?\]|☐|☑|☒)\s*/;
+// Covers Apple Notes checklists (○ ● ◯ ◉ ✓ ✔), Samsung Notes checkboxes ([ ] [v] [V] [-] □ ■ ▣), bullets, and numbered lists.
+const BULLET_RE = /^\s*(?:[-*•◦▪‣⁃∙>○●◯◉✓✔☑☐☒□■▣]+|\d{1,3}[.)]\s*-?|\[\s*[xXvV✓✔-]?\s*\])\s*/;
 
 const STORE_NAMES: Record<string, string> = {
   "amazon.com": "Amazon",
   "a.co": "Amazon",
   "amzn.to": "Amazon",
   "target.com": "Target",
+  "tgt.biz": "Target",
   "walmart.com": "Walmart",
+  "walmrt.us": "Walmart",
   "etsy.com": "Etsy",
+  "etsy.me": "Etsy",
   "bestbuy.com": "Best Buy",
+  "bby.us": "Best Buy",
   "nike.com": "Nike",
   "kohls.com": "Kohl's",
   "llbean.com": "L.L.Bean",
@@ -62,7 +75,16 @@ const STORE_NAMES: Record<string, string> = {
   "macys.com": "Macy's",
   "dickssportinggoods.com": "Dick's",
   "barnesandnoble.com": "Barnes & Noble",
+  "bookshop.org": "Bookshop",
+  "uncommongoods.com": "Uncommon Goods",
+  "chewy.com": "Chewy",
+  "rei.com": "REI",
+  "yeti.com": "YETI",
+  "stanley1913.com": "Stanley",
   "lego.com": "LEGO",
+  "liketk.it": "LTK",
+  "shopltk.com": "LTK",
+  "shopmy.us": "ShopMy",
 };
 
 export function storeFromUrl(url: string | null): string | null {
@@ -81,7 +103,7 @@ function titleFromUrl(url: string): string {
     const parts = u.pathname.split("/").filter(Boolean);
     // Amazon style: /Some-Product-Name/dp/B000...
     const dpIdx = parts.findIndex((p) => p === "dp" || p === "gp");
-    const cand = dpIdx > 0 ? parts[dpIdx - 1] : parts.sort((a, b) => b.length - a.length)[0];
+    const cand = dpIdx > 0 ? parts[dpIdx - 1] : parts.slice().sort((a, b) => b.length - a.length)[0];
     if (cand && /[a-z]/i.test(cand) && cand.length > 3 && !/^[A-Z0-9]{8,}$/.test(cand)) {
       const t = decodeURIComponent(cand)
         .replace(/\.(html?|aspx?|php)$/i, "")
@@ -115,7 +137,7 @@ function stripShareNoise(s: string) {
   return out;
 }
 
-/** Apple Notes and phones paste invisible characters that glue lines together or hide spaces. */
+/** Apple Notes, iOS, and Samsung Notes paste invisible characters and smart quotes that glue lines together. */
 function normalize(raw: string) {
   return (raw || "")
     .replace(/\r\n?/g, "\n")
@@ -130,7 +152,7 @@ function splitLinks(line: string): { pairs: { before: string; url: string }[]; a
   const pairs: { before: string; url: string }[] = [];
   let last = 0;
   for (const m of line.matchAll(ALL_URLS_RE)) {
-    const url = cleanUrl(m[0].replace(/[.,;:!?]+$/, ""));
+    const url = cleanUrl(m[0].replace(/[.,;:!?)\]]+$/, ""));
     if (!url) continue;
     pairs.push({ before: line.slice(last, m.index), url });
     last = (m.index ?? 0) + m[0].length;
@@ -161,7 +183,7 @@ export function parseList(raw: string): ParsedList {
     // Any other short heading ends an avoid section, and is skipped.
     const isHeading = /:$/.test(line) && line.length < 50 && !URL_RE.test(line) && !splitLinks(line).pairs.length;
     if (isHeading) {
-      if (/(wish|want|ideas|gift|christmas|list|santa)/i.test(line) || mode === "avoid") mode = "gifts";
+      if (/(wish|want|ideas|gift|christmas|list|santa|amazon|target|clothes|shoes|books|tech|home)/i.test(line) || mode === "avoid") mode = "gifts";
       continue;
     }
     if (mode === "avoid") {
@@ -174,6 +196,12 @@ export function parseList(raw: string): ParsedList {
         line.replace(/[:*]+$/, "").trim(),
       )
     ) {
+      continue;
+    }
+    // Apple Notes rich link cards paste a bare domain subtitle line ("target.com") between title and URL.
+    if (BARE_DOMAIN_RE.test(line) && !line.includes("/")) {
+      const prev = gifts[gifts.length - 1];
+      if (prev && !prev.store) prev.store = storeFromUrl(`https://${line.replace(/^https?:\/\//i, "")}`);
       continue;
     }
 
@@ -220,6 +248,15 @@ export function parseList(raw: string): ParsedList {
       prev.url = url;
       prev.store = prev.store ?? storeFromUrl(url);
       if (priceCents != null && prev.priceCents == null) prev.priceCents = priceCents;
+      if (size && !prev.size) prev.size = size;
+      if (color && !prev.color) prev.color = color;
+      continue;
+    }
+    // A bare detail line right under an item ("Size M, Navy" or "$28") attaches to the previous gift.
+    if (!title && !url && prev && (priceCents != null || size || color)) {
+      if (priceCents != null && prev.priceCents == null) prev.priceCents = priceCents;
+      if (size && !prev.size) prev.size = size;
+      if (color && !prev.color) prev.color = color;
       continue;
     }
     if (!title && !url) continue;
@@ -253,22 +290,35 @@ function addGift(gifts: ParsedGift[], words: string, url: string) {
     priceCents = Math.round(parseFloat(pm[1].replace(/,/g, "")) * 100);
     line = line.replace(pm[0], " ");
   }
+  let size: string | null = null;
+  const sm = line.match(SIZE_RE);
+  if (sm) {
+    size = tidy(sm[1]);
+    line = line.replace(sm[0], " ");
+  }
+  let color: string | null = null;
+  const cm = line.match(COLOR_RE);
+  if (cm) {
+    color = tidy(cm[1]);
+    line = line.replace(cm[0], " ");
+  }
   let title = tidy(stripShareNoise(tidy(line)));
   const titleFromLink = !title;
   if (!title) title = titleFromUrl(url);
   if (title.length > 140) title = title.slice(0, 137) + "...";
-  gifts.push({ title, titleFromLink, url, priceCents, size: null, color: null, store: storeFromUrl(url) });
+  gifts.push({ title, titleFromLink, url, priceCents, size, color, store: storeFromUrl(url) });
 }
 
-// Rich paste from Notes/Safari/Docs: keep link targets that would be lost as plain text.
+// Rich paste from Apple Notes / iPadOS Safari / Samsung Notes / Google Docs:
+// keeps link targets that would be lost as plain text and avoids duplicate link-card domains.
 export function htmlToListText(html: string): string {
   if (typeof DOMParser === "undefined") return "";
   const doc = new DOMParser().parseFromString(html, "text/html");
+  doc.querySelectorAll("style,script,meta,title").forEach((el) => el.remove());
   doc.querySelectorAll("a[href]").forEach((a) => {
     const href = a.getAttribute("href") || "";
     const text = (a.textContent || "").replace(/\s+/g, " ").trim();
     if (!/^https?:/i.test(href)) return;
-    // Link cards and linked words both end up as "words link" on their own line.
     if (!text || text === href) a.textContent = ` ${href} `;
     else if (!text.includes(href)) a.textContent = ` ${text} ${href} `;
   });

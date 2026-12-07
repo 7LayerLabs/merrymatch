@@ -5,15 +5,15 @@ import { storeFromUrl, type ParsedGift } from "@/lib/parseList";
 const GEMINI_URL = "https://generativelanguage.googleapis.com/v1beta/interactions";
 const AI_MODEL = process.env.MERRY_AI_MODEL || "gemini-3.8-flash";
 
-// Per-user sliding-window rate limit so nobody can accidentally hammer the API.
+// Per-user / per-IP sliding-window rate limits so nobody can accidentally hammer the API.
 const WINDOW_MS = 10 * 60 * 1000;
 const MAX_CALLS_PER_WINDOW = 25;
 const userHits = new Map<string, number[]>();
 
-export function checkAiRateLimit(userId: string): boolean {
+export function checkAiRateLimit(userId: string, maxCalls = MAX_CALLS_PER_WINDOW): boolean {
   const now = Date.now();
   const prev = (userHits.get(userId) ?? []).filter((t) => now - t < WINDOW_MS);
-  if (prev.length >= MAX_CALLS_PER_WINDOW) {
+  if (prev.length >= maxCalls) {
     userHits.set(userId, prev);
     return false;
   }
@@ -48,7 +48,12 @@ function extractOutputText(payload: unknown): string {
   return parts.join("").trim();
 }
 
-async function callGeminiJson<T>(input: unknown, schema: Record<string, unknown>, timeoutMs = 25000): Promise<T> {
+async function callGeminiJson<T>(
+  input: unknown,
+  schema: Record<string, unknown>,
+  timeoutMs = 25000,
+  tools?: Array<Record<string, unknown>>,
+): Promise<T> {
   const key = getApiKey();
   if (!key) {
     throw new Error("NO_AI_KEY");
@@ -63,6 +68,7 @@ async function callGeminiJson<T>(input: unknown, schema: Record<string, unknown>
     body: JSON.stringify({
       model: AI_MODEL,
       input,
+      ...(tools?.length ? { tools } : {}),
       generation_config: { thinking_level: "low" },
       response_format: {
         type: "text",
@@ -118,15 +124,27 @@ export async function aiParseWishlist(opts: {
   text?: string;
   imageBase64?: string;
   imageMime?: string;
+  images?: Array<{ base64: string; mime: string }>;
 }): Promise<{ gifts: AiParsedGift[]; avoid: string }> {
   const rawText = (opts.text || "").trim().slice(0, 15000);
-  const img = (opts.imageBase64 || "").trim();
-  const mime = (opts.imageMime || "").trim();
+  const allImages: Array<{ base64: string; mime: string }> = [];
+  if (Array.isArray(opts.images)) {
+    for (const item of opts.images.slice(0, 4)) {
+      const b = (item?.base64 || "").trim();
+      const m = (item?.mime || "").trim();
+      if (b && /^image\/(jpeg|png|webp)$/i.test(m)) allImages.push({ base64: b, mime: m.toLowerCase() });
+    }
+  }
+  if (!allImages.length && opts.imageBase64) {
+    const b = opts.imageBase64.trim();
+    const m = (opts.imageMime || "").trim();
+    if (b && /^image\/(jpeg|png|webp)$/i.test(m)) allImages.push({ base64: b, mime: m.toLowerCase() });
+  }
 
   const prompt = [
-    "You are helping a family member import their Christmas wishlist into Merry Match.",
-    "Read the supplied text and/or screenshot/photo (which may be a messy group text, conversational paragraph, handwritten list, Amazon/Target cart screenshot, or Notes screenshot).",
-    "Extract every distinct gift idea into `gifts`, and put any dislikes, allergies, or 'please do not buy' notes into `avoid`.",
+    "You are helping a family member import their Christmas wishlist into Sealed Santa.",
+    "Read the supplied text and/or up to 4 phone screenshots/photos (which may be a multi-page Apple Notes list, Samsung Notes list, iMessage chat, handwritten list, or Amazon/Target cart screenshots).",
+    "Extract every distinct gift idea into `gifts` (deduplicating items that overlap across sequential screenshots), and put any dislikes, allergies, sizes-to-remember, or 'please do not buy' notes into `avoid`.",
     "Rules:",
     "1. Keep `title` clean and readable (under 120 characters). Remove share-button clutter like 'Check out this deal on Amazon'.",
     "2. NEVER invent or guess web URLs. Set `url` ONLY if a real web link or domain path is explicitly written in the text; otherwise set `url` to null.",
@@ -138,11 +156,11 @@ export async function aiParseWishlist(opts: {
     .join("\n");
 
   const inputParts: Array<Record<string, string>> = [{ type: "text", text: prompt }];
-  if (img && /^image\/(jpeg|png|webp)$/i.test(mime)) {
+  for (const im of allImages) {
     inputParts.push({
       type: "image",
-      data: img,
-      mime_type: mime.toLowerCase(),
+      data: im.base64,
+      mime_type: im.mime,
     });
   }
 
@@ -286,7 +304,7 @@ export async function aiSuggestGiftIdeas(opts: {
     "\nSuggest exactly 4 specific, real-world gifts you can actually buy online today.",
     "Rules:",
     "1. Strictly respect every allergy, dislike, or 'avoid' item in their notes.",
-    "2. Be specific (for example ' Lodge 10-Inch Seasoned Cast Iron Skillet' instead of 'Cooking pan').",
+    "2. Be specific (for example 'Lodge 10-Inch Seasoned Cast Iron Skillet' instead of 'Cooking pan').",
     "3. Keep `why` to one short, warm plain-English sentence. No emojis and no em dashes.",
   ]
     .filter(Boolean)
@@ -310,4 +328,163 @@ export async function aiSuggestGiftIdeas(opts: {
       searchUrl: buildSearchUrl(store, query || title),
     };
   });
+}
+
+const DEALS_SCHEMA = {
+  type: "object",
+  additionalProperties: false,
+  required: ["summary", "deals"],
+  properties: {
+    summary: {
+      type: "string",
+      description: "One or two short plain-English sentences summarizing whether a cheaper price or sale is available right now.",
+    },
+    deals: {
+      type: "array",
+      items: {
+        type: "object",
+        additionalProperties: false,
+        required: ["store", "title", "priceDollars", "url", "searchQuery", "note"],
+        properties: {
+          store: { type: "string", description: "Store or marketplace name (e.g. Target, Amazon, Walmart, Best Buy, REI, eBay, official brand)." },
+          title: { type: "string", description: "Clean listing title." },
+          priceDollars: { type: ["number", "null"], description: "Current spotted US retail price in dollars, or null if price was not visible." },
+          url: { type: ["string", "null"], description: "Direct product page URL only if observed in search results, else null." },
+          searchQuery: { type: "string", description: "Short 3-7 word query to find this exact listing at that store." },
+          note: { type: ["string", "null"], description: "Very short note on active sale, shipping, or color/size match (under 90 chars), or null." },
+        },
+      },
+    },
+  },
+};
+
+export type FoundDeal = {
+  store: string;
+  title: string;
+  priceCents: number | null;
+  savingsCents: number | null;
+  url: string;
+  note: string | null;
+};
+
+export type DealSearchResult = {
+  summary: string;
+  deals: FoundDeal[];
+  googleShoppingUrl: string;
+  cached?: boolean;
+};
+
+const DEAL_CACHE_TTL_MS = 30 * 60 * 1000;
+const dealCache = new Map<string, { expiresAt: number; result: DealSearchResult }>();
+
+export async function aiFindDeals(opts: {
+  title: string;
+  priceCents?: number | null;
+  store?: string | null;
+  size?: string | null;
+  color?: string | null;
+}): Promise<DealSearchResult> {
+  const cleanTitle = stripDashes(opts.title).slice(0, 140);
+  const details = [opts.size ? `Size: ${opts.size}` : "", opts.color ? `Color: ${opts.color}` : ""]
+    .filter(Boolean)
+    .join(", ");
+  const queryText = [cleanTitle, opts.color, opts.size].filter(Boolean).join(" ").trim();
+  const googleShoppingUrl = `https://www.google.com/search?tbm=shop&q=${encodeURIComponent(queryText)}`;
+
+  const cacheKey = [
+    cleanTitle.toLowerCase(),
+    (opts.store || "").toLowerCase(),
+    (opts.size || "").toLowerCase(),
+    (opts.color || "").toLowerCase(),
+    opts.priceCents ?? "",
+  ].join("|");
+
+  const hit = dealCache.get(cacheKey);
+  if (hit && hit.expiresAt > Date.now()) {
+    return { ...hit.result, cached: true };
+  }
+
+  const listedLine =
+    opts.priceCents != null
+      ? `Currently listed at $${(opts.priceCents / 100).toFixed(2)}${opts.store ? ` on ${opts.store}` : ""}.`
+      : opts.store
+        ? `Currently linked from ${opts.store}.`
+        : "";
+
+  const prompt = [
+    `Find current US online prices and better deals for this exact gift item: "${cleanTitle}"${details ? ` (${details})` : ""}.`,
+    listedLine,
+    "Use Google Search to compare 3 to 4 reputable retailers (such as Target, Walmart, Amazon, Best Buy, REI, Kohl's, Dick's, Nordstrom, eBay, or the official brand store).",
+    "Rules:",
+    "1. Prioritize stores selling the same product for LESS than the listed price, or active sales/promotions.",
+    "2. Only report prices actually spotted in search results. If a store price isn't clear, set priceDollars to null.",
+    "3. Only put a direct product URL in `url` if it came directly from search results; otherwise set `url` to null and fill `searchQuery`.",
+    "4. Keep `summary` to 1-2 short, practical plain-English sentences. No emojis and no em dashes.",
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  type RawDeals = {
+    summary: string;
+    deals: Array<{
+      store: string;
+      title: string;
+      priceDollars: number | null;
+      url: string | null;
+      searchQuery: string;
+      note: string | null;
+    }>;
+  };
+
+  const out = await callGeminiJson<RawDeals>(prompt, DEALS_SCHEMA, 35000, [{ type: "google_search" }]);
+
+  const seenStores = new Set<string>();
+  const deals: FoundDeal[] = [];
+  for (const d of out.deals ?? []) {
+    const store = stripDashes(String(d.store || "")).slice(0, 50);
+    const title = stripDashes(String(d.title || cleanTitle)).slice(0, 120);
+    if (!store) continue;
+    const storeKey = store.toLowerCase();
+    if (seenStores.has(storeKey)) continue;
+    seenStores.add(storeKey);
+
+    const priceCents =
+      typeof d.priceDollars === "number" && Number.isFinite(d.priceDollars) && d.priceDollars > 0 && d.priceDollars <= 100000
+        ? Math.round(d.priceDollars * 100)
+        : null;
+    const savingsCents =
+      opts.priceCents != null && priceCents != null && priceCents < opts.priceCents
+        ? opts.priceCents - priceCents
+        : null;
+
+    const safeDirect = d.url ? cleanUrl(d.url) : null;
+    const fallbackUrl = buildSearchUrl(store, stripDashes(d.searchQuery || queryText).slice(0, 100));
+    const url = safeDirect && safeDirect.startsWith("https://") ? safeDirect : fallbackUrl;
+    const note = d.note ? stripDashes(d.note).slice(0, 140) || null : null;
+
+    deals.push({ store, title, priceCents, savingsCents, url, note });
+    if (deals.length >= 4) break;
+  }
+
+  // Sort lowest spotted price first, with unpriced listings after priced ones.
+  deals.sort((a, b) => {
+    if (a.priceCents != null && b.priceCents != null) return a.priceCents - b.priceCents;
+    if (a.priceCents != null) return -1;
+    if (b.priceCents != null) return 1;
+    return 0;
+  });
+
+  const summary =
+    stripDashes(String(out.summary || "")).slice(0, 320) ||
+    (deals.length ? "Here are current store options spotted online for this item." : "Couldn't spot a lower price right now — try Google Shopping below.");
+
+  const result: DealSearchResult = { summary, deals, googleShoppingUrl };
+  dealCache.set(cacheKey, { expiresAt: Date.now() + DEAL_CACHE_TTL_MS, result });
+  if (dealCache.size > 500) {
+    const nowMs = Date.now();
+    for (const [k, v] of dealCache) {
+      if (v.expiresAt <= nowMs) dealCache.delete(k);
+    }
+  }
+  return result;
 }

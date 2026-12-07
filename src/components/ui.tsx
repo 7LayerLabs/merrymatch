@@ -8,6 +8,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ButtonHTMLAttributes,
@@ -16,12 +17,14 @@ import {
 
 /* ---------------- Button ---------------- */
 
-type Variant = "primary" | "secondary" | "ghost" | "danger" | "gold";
+type Variant = "primary" | "secondary" | "ghost" | "ghostLight" | "glass" | "danger" | "gold";
 const VARIANTS: Record<Variant, string> = {
   primary: "bg-pine text-[#fdf6ea] hover:bg-pine-2 shadow-[0_2px_0_#173127] active:translate-y-[1px] active:shadow-none",
   gold: "bg-gold text-pine-3 hover:bg-[#f2c977] shadow-[0_2px_0_#b9832f] active:translate-y-[1px] active:shadow-none",
   secondary: "bg-card text-pine border border-[var(--line-2)] hover:bg-white hover:border-pine/30",
   ghost: "text-pine hover:bg-pine/[0.06]",
+  ghostLight: "text-[#fdf6ea] hover:bg-white/12",
+  glass: "bg-white/12 text-[#fdf6ea] border border-white/30 backdrop-blur-md hover:bg-white/20 hover:border-gold/60",
   danger: "bg-coral-2 text-white hover:bg-[#a95541] shadow-[0_2px_0_#7d3c2d] active:translate-y-[1px] active:shadow-none",
 };
 
@@ -102,22 +105,24 @@ export function Avatar({ name, avatar, size = 36, ring }: { name: string; avatar
 /* ---------------- Candy-cane budget bar ---------------- */
 
 export function CandyBar({ pct, over, dark }: { pct: number; over?: boolean; dark?: boolean }) {
+  const clamped = Math.max(0, Math.min(100, pct));
   return (
     <div className={`relative h-3.5 overflow-hidden rounded-full ${dark ? "bg-white/10 ring-1 ring-white/10" : "bg-pine/[0.07] ring-1 ring-[var(--line)]"}`}>
       <motion.div
-        className="relative h-full rounded-full shadow-[inset_0_-2px_0_rgba(0,0,0,0.12)]"
+        className="relative h-full overflow-hidden rounded-full shadow-[inset_0_-2px_0_rgba(0,0,0,0.12)]"
         style={{
           backgroundImage: over
             ? "repeating-linear-gradient(-45deg, #8f2d24 0 9px, #d24b3e 9px 18px)"
             : "repeating-linear-gradient(-45deg, #d24b3e 0 9px, #fdf6ea 9px 18px)",
           backgroundSize: "25.46px 25.46px",
-          animation: "candy-roll 1.2s linear infinite",
+          animation: "candy-roll 1.15s linear infinite",
         }}
         initial={{ width: 0 }}
-        animate={{ width: `${Math.max(pct, 0)}%` }}
-        transition={{ duration: 1, ease: [0.2, 0.8, 0.2, 1] }}
+        animate={{ width: `${clamped}%` }}
+        transition={{ duration: 1.05, ease: [0.2, 0.85, 0.2, 1] }}
       >
-        <span className="absolute inset-x-1 top-[2px] h-[3px] rounded-full bg-white/45" />
+        <span className="absolute inset-x-1 top-[2px] h-[3px] rounded-full bg-white/50" />
+        <span className="foil-sweep pointer-events-none absolute inset-y-0 left-0 w-10 bg-gradient-to-r from-transparent via-white/55 to-transparent" />
       </motion.div>
     </div>
   );
@@ -144,13 +149,16 @@ export function Modal({
   title,
   children,
   wide,
+  size,
 }: {
   open: boolean;
   onClose: () => void;
   title?: ReactNode;
   children: ReactNode;
   wide?: boolean;
+  size?: "md" | "lg" | "xl";
 }) {
+  const maxWidthClass = size === "xl" ? "sm:max-w-4xl" : size === "lg" || wide ? "sm:max-w-2xl" : "sm:max-w-md";
   useEffect(() => {
     if (!open) return;
     const onKey = (e: KeyboardEvent) => e.key === "Escape" && onClose();
@@ -176,7 +184,7 @@ export function Modal({
           <motion.div
             role="dialog"
             aria-modal="true"
-            className={`relative max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl border border-[var(--line)] bg-card shadow-[var(--shadow-lg)] sm:rounded-3xl ${wide ? "sm:max-w-2xl" : "sm:max-w-md"}`}
+            className={`relative max-h-[92dvh] w-full overflow-y-auto rounded-t-3xl border border-[var(--line)] bg-card shadow-[var(--shadow-lg)] transition-[max-width] duration-200 sm:rounded-3xl ${maxWidthClass}`}
             initial={{ y: 40, opacity: 0, scale: 0.98 }}
             animate={{ y: 0, opacity: 1, scale: 1 }}
             exit={{ y: 30, opacity: 0, scale: 0.98 }}
@@ -253,16 +261,16 @@ export function ToastProvider({ children }: { children: ReactNode }) {
   const n = useRef(0);
   const push = useCallback((kind: Toast["kind"], text: string) => {
     const id = ++n.current;
-    setItems((x) => [...x.slice(-2), { id, kind, text }]);
-    setTimeout(() => setItems((x) => x.filter((t) => t.id !== id)), kind === "err" ? 6000 : 3200);
+    // Replace prior toasts of the same kind so rapid taps never stack into a vertical tower.
+    setItems((x) => [...x.filter((t) => t.kind !== kind), { id, kind, text }]);
+    setTimeout(() => setItems((x) => x.filter((t) => t.id !== id)), kind === "err" ? 6000 : 2800);
   }, []);
-  const api = {
-    ok: useCallback((t: string) => push("ok", t), [push]),
-    err: useCallback(
-      (e: unknown) => push("err", e instanceof Error ? e.message : typeof e === "string" ? e : "Something went wrong. Please try again."),
-      [push],
-    ),
-  };
+  const ok = useCallback((t: string) => push("ok", t), [push]);
+  const err = useCallback(
+    (e: unknown) => push("err", e instanceof Error ? e.message : typeof e === "string" ? e : "Something went wrong. Please try again."),
+    [push],
+  );
+  const api = useMemo(() => ({ ok, err }), [ok, err]);
   return (
     <ToastCtx.Provider value={api}>
       {children}

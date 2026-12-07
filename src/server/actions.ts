@@ -1,10 +1,10 @@
 import "server-only";
 import { id } from "@instantdb/admin";
 import { adminDb } from "./admin";
-import { runDraw, removeAfterDraw, addAfterDraw, type Pair, type Rule } from "@/lib/draw";
+import { runDraw, removeAfterDraw, addAfterDraw, checkRuleFairness, RULE_REASONS, type Pair, type Rule } from "@/lib/draw";
 import { cleanUrl, isEmail, MAX_GIFTS, MAX_NOTES, MAX_PEOPLE, MAX_IMPORT } from "@/lib/format";
 import { storeFromUrl } from "@/lib/parseList";
-import { aiParseWishlist, aiSuggestGiftIdeas, checkAiRateLimit } from "./ai";
+import { aiFindDeals, aiParseWishlist, aiSuggestGiftIdeas, checkAiRateLimit } from "./ai";
 import { fetchPreview } from "./preview";
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -21,6 +21,7 @@ export class ApiError extends Error {
 export type Ctx = {
   user: { id: string; email: string | null } | null;
   origin: string;
+  ip?: string;
 };
 
 const tx = adminDb.tx;
@@ -185,6 +186,7 @@ const createGroup: Handler = async (body, ctx) => {
   const year = Number(body.year);
   need(Number.isInteger(year) && year >= 2020 && year <= 2100, 400, "Pick a year.");
   const budgetCents = cents(body.budget, "Budget");
+  const mode = body.mode === "wishlist-only" ? "wishlist-only" : "secret-santa";
   const gid = id(),
     mid = id(),
     xid = id(),
@@ -198,6 +200,7 @@ const createGroup: Handler = async (body, ctx) => {
       .update({
         year,
         title: `${groupName} Christmas ${year}`,
+        mode,
         budgetCents: budgetCents ?? undefined,
         status: "open",
         noSwapPairs: true,
@@ -215,6 +218,8 @@ const addMember: Handler = async (body, ctx) => {
   const participants = ex.participants ?? [];
   need(participants.length < MAX_PEOPLE, 400, `An exchange can have up to ${MAX_PEOPLE} people.`);
 
+  const wishlistOnly = !!body.wishlistOnly;
+  const managed = body.managed !== undefined ? !!body.managed : wishlistOnly;
   let memberId: string;
   const writes: any[] = [];
   if (body.memberId) {
@@ -231,22 +236,38 @@ const addMember: Handler = async (body, ctx) => {
       400,
       `There's already someone named ${name} in this group. Add a last initial so people can tell them apart.`,
     );
-    const email = str(body.email, 120, "Email").toLowerCase();
+    const email = managed ? "" : str(body.email, 120, "Email").toLowerCase();
     if (email) {
       need(isEmail(email), 400, "That email doesn't look right.");
       need(!(ex.group.members ?? []).some((m: any) => (m.email || "").toLowerCase() === email), 400, "Someone in this group already uses that email.");
     }
+    const adminMember = myGroupMember(ex.group, ctx.user!.id);
+    const managedByMemberId = managed
+      ? (typeof body.managedByMemberId === "string" && (ex.group.members ?? []).some((m: any) => m.id === body.managedByMemberId)
+          ? body.managedByMemberId
+          : adminMember?.id)
+      : undefined;
     memberId = id();
     writes.push(
       tx.members[memberId]
-        .update({ name, role: "member", email: email || undefined, createdAt: now() })
+        .update({
+          name,
+          role: "member",
+          email: email || undefined,
+          wishlistOnly: wishlistOnly || undefined,
+          managedByMemberId,
+          createdAt: now(),
+        })
         .link({ group: ex.group.id }),
     );
   }
   writes.push(tx.exchanges[ex.id].link({ participants: memberId }));
 
+  const targetObj = (ex.group.members ?? []).find((m: any) => m.id === memberId);
+  const skipDraw = wishlistOnly || !!targetObj?.wishlistOnly;
+
   let changed: string[] = [];
-  if (ex.status === "drawn") {
+  if (ex.status === "drawn" && !skipDraw) {
     const res = addAfterDraw(pairsOf(ex), memberId, { exclusions: rulesOf(ex), noSwapPairs: ex.noSwapPairs });
     need(res.ok, 400, res.ok ? "" : res.reason);
     if (res.ok) {
@@ -256,6 +277,84 @@ const addMember: Handler = async (body, ctx) => {
   }
   await adminDb.transact(writes);
   return { memberId, rewired: changed.length > 0 };
+};
+
+const addMembersBulk: Handler = async (body, ctx) => {
+  const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
+  requireAdmin(ex, ctx);
+  need(Array.isArray(body.members), 400, "Send a list of people to add.");
+  const rawList = body.members as any[];
+  if (rawList.length === 0) return { added: 0, memberIds: [] };
+  need(rawList.length <= MAX_PEOPLE, 400, `You can add up to ${MAX_PEOPLE} people at once.`);
+
+  const participants = ex.participants ?? [];
+  const participantIds = new Set(participants.map((p: any) => p.id as string));
+  const participantNames = new Set(participants.map((p: any) => String(p.name || "").toLowerCase()));
+  const groupMembersByLower = new Map<string, any>();
+  for (const gm of ex.group.members ?? []) {
+    groupMembersByLower.set(String(gm.name || "").toLowerCase(), gm);
+  }
+  const adminMember = myGroupMember(ex.group, ctx.user!.id);
+
+  const seenInBatch = new Set<string>();
+  const writes: any[] = [];
+  const addedIds: string[] = [];
+  let addedSlots = 0;
+
+  for (const raw of rawList) {
+    const name = str(raw?.name, 40, "Name");
+    if (!name) continue;
+    const lower = name.toLowerCase();
+    need(
+      !seenInBatch.has(lower),
+      400,
+      `You entered "${name}" twice — add a last initial so everyone can tell them apart.`,
+    );
+    seenInBatch.add(lower);
+
+    // Already in this exchange — skip quietly so re-submitting the wizard step is safe.
+    if (participantNames.has(lower)) continue;
+
+    const wishlistOnly = ex.mode === "wishlist-only" ? true : !!raw?.wishlistOnly;
+    const managed = raw?.managed !== undefined ? !!raw.managed : wishlistOnly;
+    if (ex.status === "drawn" && !wishlistOnly) {
+      throw new ApiError(400, "Names are already drawn — reset the pool first to add more draw players in bulk.");
+    }
+
+    addedSlots += 1;
+    need(participants.length + addedSlots <= MAX_PEOPLE, 400, `An exchange can have up to ${MAX_PEOPLE} people.`);
+
+    const existingGroupMember = groupMembersByLower.get(lower);
+    if (existingGroupMember && !participantIds.has(existingGroupMember.id)) {
+      writes.push(tx.exchanges[ex.id].link({ participants: existingGroupMember.id }));
+      addedIds.push(existingGroupMember.id);
+      participantIds.add(existingGroupMember.id);
+      participantNames.add(lower);
+      continue;
+    }
+
+    const memberId = id();
+    writes.push(
+      tx.members[memberId]
+        .update({
+          name,
+          role: "member",
+          wishlistOnly: wishlistOnly || undefined,
+          managedByMemberId: managed ? adminMember?.id : undefined,
+          createdAt: now(),
+        })
+        .link({ group: ex.group.id }),
+      tx.exchanges[ex.id].link({ participants: memberId }),
+    );
+    addedIds.push(memberId);
+    participantIds.add(memberId);
+    participantNames.add(lower);
+  }
+
+  if (writes.length > 0) {
+    await adminDb.transact(writes);
+  }
+  return { added: addedIds.length, memberIds: addedIds };
 };
 
 const updateMember: Handler = async (body, ctx) => {
@@ -288,7 +387,29 @@ const updateMember: Handler = async (body, ctx) => {
     }
     patch.email = email || null;
   }
-  await adminDb.transact(tx.members[mid].update(patch));
+  if (body.wishlistOnly !== undefined) {
+    need(ex.status !== "drawn", 400, "Names are already drawn — draw participation is locked.");
+    patch.wishlistOnly = !!body.wishlistOnly;
+  }
+  if (body.managed !== undefined) {
+    need(!m.user, 400, "They already signed in with their own email.");
+    const adminMember = myGroupMember(ex.group, ctx.user!.id);
+    patch.managedByMemberId = body.managed ? adminMember?.id ?? null : null;
+  }
+  const writes: any[] = [tx.members[mid].update(patch)];
+  if (patch.name && patch.name !== m.name) {
+    const groupEx: any = await adminDb.query({
+      exchanges: { $: { where: { "group.id": ex.group.id } }, claimBuyers: {} },
+    });
+    for (const gx of groupEx.exchanges ?? []) {
+      for (const row of gx.claimBuyers ?? []) {
+        if (row.recipientId === mid) {
+          writes.push(tx.claimBuyers[row.id].update({ recipientName: patch.name }));
+        }
+      }
+    }
+  }
+  await adminDb.transact(writes);
   return {};
 };
 
@@ -302,7 +423,7 @@ const removeMember: Handler = async (body, ctx) => {
 
   const writes: any[] = [tx.exchanges[ex.id].unlink({ participants: mid })];
   let changed: string[] = [];
-  if (ex.status === "drawn") {
+  if (ex.status === "drawn" && !m.wishlistOnly && pairsOf(ex).some((p) => p.giver === mid || p.recipient === mid)) {
     const res = removeAfterDraw(pairsOf(ex), mid, { exclusions: rulesOf(ex), noSwapPairs: ex.noSwapPairs });
     need(res.ok, 400, res.ok ? "" : res.reason);
     if (res.ok) {
@@ -315,10 +436,21 @@ const removeMember: Handler = async (body, ctx) => {
 
   // Their wishlist for this year, and their shopping: reservations are released, purchases stay marked.
   const r: any = await adminDb.query({
-    gifts: { $: { where: { "exchange.id": ex.id, "owner.id": mid } } },
+    gifts: { $: { where: { "exchange.id": ex.id, "owner.id": mid } }, claim: { buyerRow: {} } },
     claimBuyers: { $: { where: { "exchange.id": ex.id, "buyer.id": mid } }, claim: {} },
   });
-  for (const g of r.gifts ?? []) writes.push(tx.gifts[g.id].delete());
+  for (const g of r.gifts ?? []) {
+    const buyerRow = g.claim?.buyerRow;
+    if (buyerRow) {
+      writes.push(
+        tx.claimBuyers[buyerRow.id].update({
+          status: buyerRow.status === "purchased" ? "purchased-removed" : "removed",
+        }),
+      );
+    }
+    if (g.claim) writes.push(tx.claims[g.claim.id].delete());
+    writes.push(tx.gifts[g.id].delete());
+  }
   for (const row of r.claimBuyers ?? []) {
     if (row.claim && row.status === "reserved") writes.push(tx.claims[row.claim.id].delete());
     writes.push(tx.claimBuyers[row.id].delete());
@@ -426,17 +558,36 @@ const addExclusion: Handler = async (body, ctx) => {
   const from = idOf(body.from, "person"),
     to = idOf(body.to, "person");
   need(from !== to, 400, "Pick two different people.");
-  const ids = new Set((ex.participants ?? []).map((m: any) => m.id));
-  need(ids.has(from) && ids.has(to), 400, "Both people need to be in this year's exchange.");
+  const drawMembers = (ex.participants ?? []).filter((m: any) => !m.wishlistOnly);
+  const drawIds = drawMembers.map((m: any) => m.id as string);
+  const ids = new Set(drawIds);
+  need(ids.has(from) && ids.has(to), 400, "Both people need to be in the Secret Santa draw.");
+
+  const rawReason = typeof body.reason === "string" ? body.reason.trim() : "";
+  const reason = (RULE_REASONS as readonly string[]).includes(rawReason) ? rawReason : undefined;
+
+  // Restrictions are strictly mutual (two-way) and visible to everyone so nobody can secretly cherry-pick or block one person.
   const existing = rulesOf(ex);
+  const candidate: Rule[] = [...existing];
   const writes: any[] = [];
   const add = (a: string, b: string) => {
-    if (!existing.some((r) => r.from === a && r.to === b))
-      writes.push(tx.exclusions[id()].update({ createdAt: now() }).link({ exchange: ex.id, from: a, to: b }));
+    if (!existing.some((r) => r.from === a && r.to === b)) {
+      candidate.push({ from: a, to: b });
+      writes.push(
+        tx.exclusions[id()]
+          .update({ ...(reason ? { reason } : {}), createdAt: now() })
+          .link({ exchange: ex.id, from: a, to: b }),
+      );
+    }
   };
   add(from, to);
-  if (body.both) add(to, from);
-  need(writes.length, 400, "That rule is already set.");
+  add(to, from);
+  need(writes.length, 400, "That pair is already restricted.");
+
+  const nameOf = (mid: string) => drawMembers.find((m: any) => m.id === mid)?.name ?? "Someone";
+  const fairness = checkRuleFairness(drawIds, candidate, !!ex.noSwapPairs, nameOf);
+  need(fairness.ok, 400, fairness.ok ? "" : fairness.reason);
+
   await adminDb.transact(writes);
   return {};
 };
@@ -445,9 +596,31 @@ const removeExclusion: Handler = async (body, ctx) => {
   const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
   requireAdmin(ex, ctx);
   need(ex.status !== "drawn", 400, "Names are already drawn, so the rules are locked.");
-  const eid = idOf(body.exclusionId, "rule");
-  need((ex.exclusions ?? []).some((e: any) => e.id === eid), 404, "That rule is already gone.");
-  await adminDb.transact(tx.exclusions[eid].delete());
+
+  let aId: string | null = null;
+  let bId: string | null = null;
+  let eid: string | null = null;
+  if (body.from && body.to) {
+    aId = idOf(body.from, "person");
+    bId = idOf(body.to, "person");
+  } else {
+    eid = idOf(body.exclusionId, "rule");
+    const target = (ex.exclusions ?? []).find((e: any) => e.id === eid);
+    need(target, 404, "That rule is already gone.");
+    aId = target.from?.id ?? null;
+    bId = target.to?.id ?? null;
+  }
+
+  // Delete both directions of a mutual pair atomically so no one-way rule is left behind.
+  const toDelete = (ex.exclusions ?? []).filter(
+    (e: any) =>
+      (eid && e.id === eid) ||
+      (aId &&
+        bId &&
+        ((e.from?.id === aId && e.to?.id === bId) || (e.from?.id === bId && e.to?.id === aId))),
+  );
+  need(toDelete.length, 404, "That rule is already gone.");
+  await adminDb.transact(toDelete.map((e: any) => tx.exclusions[e.id].delete()));
   return {};
 };
 
@@ -460,6 +633,11 @@ const updateSettings: Handler = async (body, ctx) => {
     const t = str(body.title, 80, "Title");
     need(t, 400, "Enter a title.");
     patch.title = t;
+  }
+  if (body.mode !== undefined) {
+    const m = body.mode === "wishlist-only" ? "wishlist-only" : "secret-santa";
+    if (m === "wishlist-only") need(ex.status !== "drawn", 400, "Names are already drawn for this Secret Santa.");
+    patch.mode = m;
   }
   for (const k of ["noSwapPairs", "avoidLastYear"] as const) {
     if (body[k] !== undefined) {
@@ -475,7 +653,8 @@ const draw: Handler = async (body, ctx) => {
   const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
   requireAdmin(ex, ctx);
   need(ex.status !== "drawn", 409, "Names were already drawn.");
-  const ids: string[] = (ex.participants ?? []).map((m: any) => m.id);
+  // Wishlist-only profiles (young kids / managed wishlists) stay in Family Lists and skip the Secret Santa ring.
+  const ids: string[] = (ex.participants ?? []).filter((m: any) => !m.wishlistOnly).map((m: any) => m.id);
 
   let avoid: Rule[] = [];
   if (ex.avoidLastYear) {
@@ -512,6 +691,29 @@ const draw: Handler = async (body, ctx) => {
   return { avoidedLastYear: res.avoidedLastYear, hadLastYear: avoid.length > 0 };
 };
 
+const resetDraw: Handler = async (body, ctx) => {
+  const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
+  requireAdmin(ex, ctx);
+  need(ex.status === "drawn", 400, "Names haven't been drawn yet.");
+  const r: any = await adminDb.query({
+    assignments: { $: { where: { "exchange.id": ex.id } } },
+    secretQuestions: { $: { where: { "exchange.id": ex.id } } },
+  });
+  const writes: any[] = [
+    ...(r.assignments ?? []).map((a: any) => tx.assignments[a.id].delete()),
+    ...(r.secretQuestions ?? []).map((q: any) => tx.secretQuestions[q.id].delete()),
+    tx.exchanges[ex.id].update({
+      status: "open",
+      drawnAt: null as any,
+      sealOpen: false,
+      sealOpenedAt: null as any,
+      sealOpenedBy: null as any,
+    }),
+  ];
+  await adminDb.transact(writes);
+  return {};
+};
+
 const openSeal: Handler = async (body, ctx) => {
   const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
   const u = requireAdmin(ex, ctx);
@@ -532,30 +734,86 @@ const markRevealed: Handler = async (body, ctx) => {
   return {};
 };
 
-const saveNotes: Handler = async (body, ctx) => {
+// Lets an organizer or parent hand their phone to a kid/member who has NO email sign-in
+// so that person can open their own Secret Santa envelope without breaking the seal for anyone else.
+const revealNoEmailMatch: Handler = async (body, ctx) => {
   const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
   const me = requireParticipant(ex, ctx);
+  need(ex.status === "drawn", 400, "Names haven't been drawn yet.");
+  const mid = idOf(body.memberId, "person");
+  const target = (ex.participants ?? []).find((p: any) => p.id === mid);
+  need(target, 404, "That person isn't in this exchange.");
+  need(!target.user, 403, `${target.name} has their own email sign-in, so only they can open their envelope.`);
+  need(
+    isAdmin(ex, ctx.user!.id) || target.managedByMemberId === me.id,
+    403,
+    "Only the organizer or the parent managing this profile can open their pass-the-phone reveal.",
+  );
+  const a = (ex.assignments ?? []).find((x: any) => x.giver?.id === target.id);
+  need(a && a.recipient, 404, `${target.name} isn't part of the Secret Santa draw.`);
+  const recip = (ex.participants ?? []).find((p: any) => p.id === a.recipient.id) ?? a.recipient;
+  if (!a.revealedAt) {
+    await adminDb.transact(tx.assignments[a.id].update({ revealedAt: now(), changedAt: null as any }));
+  }
+  return {
+    giverName: target.name,
+    recipientId: recip.id,
+    recipientName: recip.name,
+    budgetCents: ex.budgetCents ?? null,
+  };
+};
+
+function resolveOwner(ex: any, ctx: Ctx, targetMemberId?: unknown) {
+  const me = requireParticipant(ex, ctx);
+  if (!targetMemberId || targetMemberId === me.id) return me;
+  const tid = idOf(targetMemberId, "person");
+  const target = (ex.participants ?? []).find((p: any) => p.id === tid);
+  need(
+    target && !target.user && (target.managedByMemberId || target.wishlistOnly),
+    403,
+    "You can only manage your own list or a no-email / kid wishlist.",
+  );
+  need(isAdmin(ex, ctx.user!.id) || target.managedByMemberId === me.id, 403, "You don't manage that wishlist.");
+  return target;
+}
+
+const saveNotes: Handler = async (body, ctx) => {
+  const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
+  const owner = resolveOwner(ex, ctx, body.targetMemberId);
   const notes = longStr(body.notes, MAX_NOTES, "Notes");
-  await adminDb.transact(tx.members[me.id].update({ notes }));
+  await adminDb.transact(tx.members[owner.id].update({ notes }));
   return {};
 };
 
 const AVATARS = ["reindeer", "snowman", "gingerbread", "penguin", "elf", "santa", "tree", "ornament", "polarbear", "star"];
 const setAvatar: Handler = async (body, ctx) => {
   const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
-  const me = requireParticipant(ex, ctx);
+  const owner = resolveOwner(ex, ctx, body.targetMemberId);
   const avatar = str(body.avatar, 20, "Character");
   need(AVATARS.includes(avatar), 400, "Pick one of the characters.");
-  await adminDb.transact(tx.members[me.id].update({ avatar }));
+  await adminDb.transact(tx.members[owner.id].update({ avatar }));
   return {};
 };
+
+function giftImageValue(v: unknown): string | null {
+  if (v === undefined || v === null || v === "") return null;
+  if (typeof v !== "string") throw new ApiError(400, "Invalid image link.");
+  const s = v.trim();
+  if (!s) return null;
+  if (/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(s)) {
+    need(s.length <= 240_000, 400, "That uploaded photo is too large. Try a smaller image.");
+    return s;
+  }
+  const u = httpsUrl(s, "Image link");
+  if (u) need(u.startsWith("https://"), 400, "Image links need to start with https://");
+  return u;
+}
 
 function giftFields(body: any) {
   const title = str(body.title, 140, "Gift name");
   need(title, 400, "Give the gift a name.");
   const url = httpsUrl(body.url);
-  const imageUrl = httpsUrl(body.imageUrl, "Image link");
-  if (imageUrl) need(imageUrl.startsWith("https://"), 400, "Image links need to start with https://");
+  const imageUrl = giftImageValue(body.imageUrl);
   return {
     title,
     url: url ?? null,
@@ -565,38 +823,63 @@ function giftFields(body: any) {
     color: str(body.color, 40, "Color") || null,
     imageUrl: imageUrl ?? null,
     note: longStr(body.note, 400, "Note") || null,
+    ...(body.starred !== undefined ? { starred: !!body.starred } : {}),
   };
 }
 
 const saveGift: Handler = async (body, ctx) => {
   const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
-  const me = requireParticipant(ex, ctx);
+  const owner = resolveOwner(ex, ctx, body.targetMemberId);
   const fields = giftFields(body);
   if (body.giftId) {
     const gid = idOf(body.giftId, "gift");
     const r: any = await adminDb.query({ gifts: { $: { where: { id: gid } }, owner: {}, claim: { buyerRow: {} } } });
     const g = r.gifts?.[0];
-    need(g && g.owner?.id === me.id, 404, "That gift isn't on your list.");
+    need(g && g.owner?.id === owner.id, 404, "That gift isn't on this list.");
     const writes: any[] = [tx.gifts[gid].update(fields)];
     const row = g.claim?.buyerRow;
     if (row) writes.push(tx.claimBuyers[row.id].update({ giftTitle: fields.title }));
     await adminDb.transact(writes);
     return { giftId: gid };
   }
-  const count: any = await adminDb.query({ gifts: { $: { where: { "exchange.id": ex.id, "owner.id": me.id } } } });
+  const count: any = await adminDb.query({ gifts: { $: { where: { "exchange.id": ex.id, "owner.id": owner.id } } } });
   need((count.gifts ?? []).length < MAX_GIFTS, 400, `Lists can hold up to ${MAX_GIFTS} items.`);
   const gid = id();
-  await adminDb.transact(tx.gifts[gid].update({ ...fields, createdAt: now() }).link({ exchange: ex.id, owner: me.id }));
+  await adminDb.transact(tx.gifts[gid].update({ ...fields, createdAt: now() }).link({ exchange: ex.id, owner: owner.id }));
   return { giftId: gid };
+};
+
+const toggleGiftStar: Handler = async (body, ctx) => {
+  const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
+  const owner = resolveOwner(ex, ctx, body.targetMemberId);
+  const gid = idOf(body.giftId, "gift");
+  const r: any = await adminDb.query({ gifts: { $: { where: { id: gid } }, owner: {} } });
+  const g = r.gifts?.[0];
+  need(g && g.owner?.id === owner.id, 404, "That gift isn't on this list.");
+  await adminDb.transact(tx.gifts[gid].update({ starred: !g.starred }));
+  return { starred: !g.starred };
 };
 
 const deleteGift: Handler = async (body, ctx) => {
   const u = requireUser(ctx);
   const gid = idOf(body.giftId, "gift");
-  const r: any = await adminDb.query({ gifts: { $: { where: { id: gid } }, owner: { user: {} }, claim: { buyerRow: {} } } });
+  const r: any = await adminDb.query({
+    gifts: {
+      $: { where: { id: gid } },
+      exchange: { group: { admins: {} }, participants: { user: {} } },
+      owner: { user: {} },
+      claim: { buyerRow: {} },
+    },
+  });
   const g = r.gifts?.[0];
   need(g, 404, "That gift is already gone.");
-  need(g.owner?.user?.id === u.id, 403, "You can only remove gifts from your own list.");
+  const me = (g.exchange?.participants ?? []).find((p: any) => p.user?.id === u.id);
+  const isOwner = g.owner?.user?.id === u.id;
+  const isKidManager =
+    !g.owner?.user &&
+    (g.owner?.managedByMemberId || g.owner?.wishlistOnly) &&
+    (isAdmin(g.exchange, u.id) || (me && g.owner?.managedByMemberId === me.id));
+  need(isOwner || isKidManager, 403, "You can only remove gifts from your own list.");
   const writes: any[] = [];
   const row = g.claim?.buyerRow;
   // The shopper keeps a record so their budget still adds up.
@@ -609,7 +892,7 @@ const deleteGift: Handler = async (body, ctx) => {
 
 const importGifts: Handler = async (body, ctx) => {
   const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
-  const me = requireParticipant(ex, ctx);
+  const owner = resolveOwner(ex, ctx, body.targetMemberId);
   need(Array.isArray(body.gifts), 400, "Nothing to import.");
   need(JSON.stringify(body.gifts).length < MAX_IMPORT * 3, 400, "That list is too big to import at once.");
   const rows = body.gifts.map((g: any, i: number) => {
@@ -619,16 +902,16 @@ const importGifts: Handler = async (body, ctx) => {
       throw new ApiError(400, `Row ${i + 1}: ${e.message}`);
     }
   });
-  const count: any = await adminDb.query({ gifts: { $: { where: { "exchange.id": ex.id, "owner.id": me.id } } } });
+  const count: any = await adminDb.query({ gifts: { $: { where: { "exchange.id": ex.id, "owner.id": owner.id } } } });
   const have = (count.gifts ?? []).length;
   need(have + rows.length <= MAX_GIFTS, 400, `Lists can hold up to ${MAX_GIFTS} items. You have room for ${MAX_GIFTS - have} more.`);
   const t = now();
   const writes: any[] = rows.map((f: any, i: number) =>
-    tx.gifts[id()].update({ ...f, createdAt: t + i }).link({ exchange: ex.id, owner: me.id }),
+    tx.gifts[id()].update({ ...f, createdAt: t + i }).link({ exchange: ex.id, owner: owner.id }),
   );
   if (typeof body.avoid === "string" && body.avoid.trim()) {
-    const merged = [me.notes, body.avoid.trim()].filter(Boolean).join("\n");
-    writes.push(tx.members[me.id].update({ notes: longStr(merged.slice(0, MAX_NOTES), MAX_NOTES, "Notes") }));
+    const merged = [owner.notes, body.avoid.trim()].filter(Boolean).join("\n");
+    writes.push(tx.members[owner.id].update({ notes: longStr(merged.slice(0, MAX_NOTES), MAX_NOTES, "Notes") }));
   }
   if (writes.length) await adminDb.transact(writes);
   return { added: rows.length };
@@ -638,7 +921,7 @@ const shop: Handler = async (body, ctx) => {
   const u = requireUser(ctx);
   const gid = idOf(body.giftId, "gift");
   const action = String(body.action);
-  need(["reserve", "purchase", "release", "price"].includes(action), 400, "Unknown shopping action.");
+  need(["reserve", "purchase", "release", "price", "stage"].includes(action), 400, "Unknown shopping action.");
   const r: any = await adminDb.query({
     gifts: {
       $: { where: { id: gid } },
@@ -673,12 +956,25 @@ const shop: Handler = async (body, ctx) => {
     await adminDb.transact(tx.claimBuyers[row.id].update({ priceCents: price ?? null, updatedAt: t }));
     return {};
   }
+  if (action === "stage") {
+    need(row, 400, "Reserve this gift first.");
+    const stage = String(body.stage ?? "");
+    need(["reserved", "ordered", "arrived", "wrapped"].includes(stage), 400, "Unknown shopping stage.");
+    const nextStatus = stage === "reserved" ? "reserved" : "purchased";
+    await adminDb.transact([
+      tx.claims[claim.id].update({ status: nextStatus, updatedAt: t }),
+      tx.claimBuyers[row.id].update({ status: nextStatus, stage, updatedAt: t }),
+    ]);
+    return {};
+  }
   const status = action === "purchase" ? "purchased" : "reserved";
+  const defaultStage = action === "purchase" ? "ordered" : "reserved";
   if (claim) {
     await adminDb.transact([
       tx.claims[claim.id].update({ status, updatedAt: t }),
       tx.claimBuyers[row.id].update({
         status,
+        stage: row.stage && status === "purchased" && row.stage !== "reserved" ? row.stage : defaultStage,
         updatedAt: t,
         ...(price !== undefined ? { priceCents: price } : {}),
       }),
@@ -686,12 +982,16 @@ const shop: Handler = async (body, ctx) => {
     return {};
   }
   const cid = id();
+  const buyerNameForOthers = ex.mode === "wishlist-only" ? me.name : undefined;
   try {
     await adminDb.transact([
-      tx.claims[cid].update({ status, updatedAt: t }).link({ gift: gid, exchange: ex.id }),
+      tx.claims[cid]
+        .update({ giftSlot: gid, status, buyerName: buyerNameForOthers, updatedAt: t })
+        .link({ gift: gid, exchange: ex.id }),
       tx.claimBuyers[id()]
         .update({
           status,
+          stage: defaultStage,
           giftTitle: g.title,
           giftId: gid,
           recipientName: g.owner?.name ?? "",
@@ -718,8 +1018,19 @@ const clearShoppingRow: Handler = async (body, ctx) => {
   return {};
 };
 
+const previewHits = new Map<string, number[]>();
+function checkPreviewRateLimit(key: string): boolean {
+  const t = Date.now();
+  const list = (previewHits.get(key) ?? []).filter((ts) => t - ts < 60_000);
+  if (list.length >= 90) return false;
+  list.push(t);
+  previewHits.set(key, list);
+  return true;
+}
+
 const preview: Handler = async (body, ctx) => {
-  requireUser(ctx);
+  const key = ctx.user?.id ?? ctx.ip ?? "anon";
+  need(checkPreviewRateLimit(key), 429, "Slow down a moment and try again.");
   const url = httpsUrl(body.url);
   need(url, 400, "Paste a link first.");
   return await fetchPreview(url!);
@@ -816,7 +1127,7 @@ const backup: Handler = async (body, ctx) => {
   const g = r.groups[0];
   const nameOf = new Map<string, string>((g.members ?? []).map((m: any) => [m.id, m.name]));
   return {
-    app: "Merry Match",
+    app: "Sealed Santa",
     exportedAt: new Date().toISOString(),
     note: "Who-drew-whom is only included for years where the organizer opened the sealed match list. Who bought what is never included.",
     group: { name: g.name },
@@ -864,15 +1175,28 @@ const aiParseList: Handler = async (body, ctx) => {
   const u = requireUser(ctx);
   need(checkAiRateLimit(u.id), 429, "Easy there, give the AI helper a minute and try again.");
   const text = typeof body.text === "string" ? body.text.slice(0, MAX_IMPORT) : "";
+  const rawImages = Array.isArray(body.images) ? body.images.slice(0, 4) : [];
+  const images: Array<{ base64: string; mime: string }> = [];
+  let totalImgChars = 0;
+  for (const item of rawImages) {
+    const base64 = typeof item?.base64 === "string" ? item.base64.trim() : "";
+    const mime = typeof item?.mime === "string" ? item.mime.trim() : "";
+    if (!base64) continue;
+    need(/^image\/(jpeg|png|webp)$/i.test(mime), 400, "Choose JPG, PNG, or WebP screenshots or photos.");
+    totalImgChars += base64.length;
+    images.push({ base64, mime });
+  }
   const imageBase64 = typeof body.imageBase64 === "string" ? body.imageBase64.trim() : "";
   const imageMime = typeof body.imageMime === "string" ? body.imageMime.trim() : "";
-  need(text.trim() || imageBase64, 400, "Paste a list or upload a screenshot first.");
-  if (imageBase64) {
+  if (!images.length && imageBase64) {
     need(/^image\/(jpeg|png|webp)$/i.test(imageMime), 400, "Choose a JPG, PNG, or WebP image.");
-    need(imageBase64.length < 3_500_000, 400, "That image is too large. Try cropping it.");
+    totalImgChars += imageBase64.length;
+    images.push({ base64: imageBase64, mime: imageMime });
   }
+  need(text.trim() || images.length > 0, 400, "Paste a list or upload a screenshot first.");
+  need(totalImgChars < 8_500_000, 400, "Those photos are a bit too large together. Try 2 or 3 screenshots at a time.");
   try {
-    return await aiParseWishlist({ text, imageBase64, imageMime });
+    return await aiParseWishlist({ text, images });
   } catch (e: any) {
     if (e?.message === "NO_AI_KEY") {
       throw new ApiError(503, "AI reading isn't turned on yet (add GEMINI_API_KEY to .env.local).");
@@ -880,6 +1204,57 @@ const aiParseList: Handler = async (body, ctx) => {
     console.error("[aiParseList]", e);
     throw new ApiError(502, "Couldn't read that list right now. Please try again in a moment.");
   }
+};
+
+const askSecretQuestion: Handler = async (body, ctx) => {
+  const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
+  const me = requireParticipant(ex, ctx);
+  need(ex.status === "drawn", 400, "Wait until names are drawn to send an anonymous note.");
+  const myAssign = pairsOf(ex).find((p) => p.giver === me.id);
+  need(myAssign, 400, "You don't have a Secret Santa match in this exchange.");
+  const question = str(body.question, 240, "Question");
+  need(question.length >= 3, 400, "Write a short question for your match.");
+  const existing: any = await adminDb.query({
+    secretQuestions: { $: { where: { "exchange.id": ex.id, "recipient.id": myAssign.recipient } } },
+  });
+  need((existing.secretQuestions ?? []).length < 10, 400, "You've reached the 10-question limit for this year.");
+  const qid = id();
+  await adminDb.transact(
+    tx.secretQuestions[qid]
+      .update({ askerUserId: ctx.user!.id, question, createdAt: now() })
+      .link({ exchange: ex.id, recipient: myAssign.recipient }),
+  );
+  return { questionId: qid };
+};
+
+const answerSecretQuestion: Handler = async (body, ctx) => {
+  const u = requireUser(ctx);
+  const qid = idOf(body.questionId, "question");
+  const answer = str(body.answer, 320, "Reply");
+  need(answer, 400, "Type a reply first.");
+  const r: any = await adminDb.query({
+    secretQuestions: { $: { where: { id: qid } }, recipient: { user: {} } },
+  });
+  const q = r.secretQuestions?.[0];
+  need(q && q.recipient?.user?.id === u.id, 404, "That question isn't yours.");
+  await adminDb.transact(tx.secretQuestions[qid].update({ answer, answeredAt: now() }));
+  return {};
+};
+
+const nudgeWishlist: Handler = async (body, ctx) => {
+  const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
+  const me = requireParticipant(ex, ctx);
+  need(ex.status === "drawn", 400, "Wait until names are drawn to nudge your match.");
+  const myAssign = pairsOf(ex).find((p) => p.giver === me.id);
+  need(myAssign, 400, "You don't have a match to nudge.");
+  const target = (ex.participants ?? []).find((p: any) => p.id === myAssign.recipient);
+  need(target, 404, "Couldn't find your match.");
+  const cooldownMs = 48 * 60 * 60 * 1000;
+  if (target.nudgedAt && now() - target.nudgedAt < cooldownMs) {
+    throw new ApiError(429, "A gentle nudge was already sent recently. Give them a couple days!");
+  }
+  await adminDb.transact(tx.members[target.id].update({ nudgedAt: now() }));
+  return {};
 };
 
 const aiSuggestGifts: Handler = async (body, ctx) => {
@@ -919,6 +1294,53 @@ const aiSuggestGifts: Handler = async (body, ctx) => {
   }
 };
 
+const findDeals: Handler = async (body, ctx) => {
+  const rateKey = ctx.user ? `deal:u:${ctx.user.id}` : `deal:ip:${ctx.ip || "local"}`;
+  const maxCalls = ctx.user ? 25 : 8;
+  need(checkAiRateLimit(rateKey, maxCalls), 429, "Easy there — wait a few minutes before checking more deals.");
+
+  const title = str(body.title, 140, "Gift name");
+  need(title, 400, "Missing gift name to search.");
+  const store = str(body.store, 60, "Store") || null;
+  const size = str(body.size, 40, "Size") || null;
+  const color = str(body.color, 40, "Color") || null;
+  const priceCents = centsInt(body.priceCents);
+
+  try {
+    const res = await aiFindDeals({ title, priceCents, store, size, color });
+    return res;
+  } catch (e: any) {
+    if (e?.message === "NO_AI_KEY") {
+      throw new ApiError(503, "Deal finder isn't turned on yet (add GEMINI_API_KEY).");
+    }
+    console.error("[findDeals]", e);
+    throw new ApiError(502, "Couldn't check store prices right now. Please try again in a moment.");
+  }
+};
+
+const postGiftChat: Handler = async (body, ctx) => {
+  const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
+  const me = requireParticipant(ex, ctx);
+  const recipientId = idOf(body.recipientId, "person");
+  const recipient = (ex.participants ?? []).find((p: any) => p.id === recipientId);
+  need(recipient, 404, "That person isn't in this exchange.");
+  need(recipient.id !== me.id, 400, "You can't peek at or post in your own gift chat.");
+  const text = str(body.body, 400, "Message");
+  need(text, 400, "Write a message first.");
+  await adminDb.transact(
+    tx.giftChats[id()]
+      .update({
+        authorId: me.id,
+        authorName: me.name,
+        authorAvatar: me.avatar ?? undefined,
+        body: text,
+        createdAt: now(),
+      })
+      .link({ exchange: ex.id, recipient: recipientId }),
+  );
+  return {};
+};
+
 // Local testing only: never active in production builds.
 const devLogin: Handler = async (body) => {
   need(process.env.NODE_ENV === "development" && process.env.MM_DEV_LOGIN === "1", 404, "Unknown action.");
@@ -931,6 +1353,7 @@ export const handlers: Record<string, { handler: Handler; auth: boolean }> = {
   devLogin: { handler: devLogin, auth: false },
   createGroup: { handler: createGroup, auth: true },
   addMember: { handler: addMember, auth: true },
+  addMembersBulk: { handler: addMembersBulk, auth: true },
   updateMember: { handler: updateMember, auth: true },
   removeMember: { handler: removeMember, auth: true },
   createInvite: { handler: createInvite, auth: true },
@@ -941,19 +1364,27 @@ export const handlers: Record<string, { handler: Handler; auth: boolean }> = {
   removeExclusion: { handler: removeExclusion, auth: true },
   updateSettings: { handler: updateSettings, auth: true },
   draw: { handler: draw, auth: true },
+  resetDraw: { handler: resetDraw, auth: true },
   openSeal: { handler: openSeal, auth: true },
   markRevealed: { handler: markRevealed, auth: true },
+  revealNoEmailMatch: { handler: revealNoEmailMatch, auth: true },
   saveNotes: { handler: saveNotes, auth: true },
   setAvatar: { handler: setAvatar, auth: true },
   saveGift: { handler: saveGift, auth: true },
+  toggleGiftStar: { handler: toggleGiftStar, auth: true },
   deleteGift: { handler: deleteGift, auth: true },
   importGifts: { handler: importGifts, auth: true },
   shop: { handler: shop, auth: true },
   clearShoppingRow: { handler: clearShoppingRow, auth: true },
-  preview: { handler: preview, auth: true },
+  preview: { handler: preview, auth: false },
   newYear: { handler: newYear, auth: true },
   copyLastYearGifts: { handler: copyLastYearGifts, auth: true },
   backup: { handler: backup, auth: true },
   aiParseList: { handler: aiParseList, auth: true },
   aiSuggestGifts: { handler: aiSuggestGifts, auth: true },
+  findDeals: { handler: findDeals, auth: false },
+  askSecretQuestion: { handler: askSecretQuestion, auth: true },
+  answerSecretQuestion: { handler: answerSecretQuestion, auth: true },
+  nudgeWishlist: { handler: nudgeWishlist, auth: true },
+  postGiftChat: { handler: postGiftChat, auth: true },
 };

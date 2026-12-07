@@ -14,6 +14,9 @@ export function useExchange(exchangeId: string, userId: string) {
     },
     gifts: { $: { where: { "exchange.id": exchangeId } }, owner: {}, claim: {} },
     claimBuyers: { $: { where: { "exchange.id": exchangeId } }, claim: {} },
+    secretQuestions: { $: { where: { "exchange.id": exchangeId } }, recipient: {} },
+    giftChats: { $: { where: { "exchange.id": exchangeId } }, recipient: {} },
+    members: { $: { where: { "user.id": userId } }, group: { exchanges: {} }, exchanges: {} },
   });
 
   const ex = q.data?.exchanges?.[0];
@@ -49,6 +52,41 @@ export function useExchange(exchangeId: string, userId: string) {
   const myClaimIds = new Set(myRows.map((r) => r.claim?.id).filter(Boolean) as string[]);
   const years = (group?.exchanges ?? []).slice().sort((a, b) => b.year - a.year);
   const organizers = (group?.members ?? []).filter((m) => m.role === "organizer");
+  const allQuestions = (q.data?.secretQuestions ?? []).slice().sort((a, b) => a.createdAt - b.createdAt);
+  const questionsForMe = me ? allQuestions.filter((sq) => sq.recipient?.id === me.id) : [];
+  const questionsFromMe = myMatch ? allQuestions.filter((sq) => sq.recipient?.id === myMatch.id && sq.askerUserId === userId) : [];
+  const managedKids = me
+    ? people.filter(
+        (p) => !p.user && (p.managedByMemberId || p.wishlistOnly) && (isAdmin || p.managedByMemberId === me.id),
+      )
+    : [];
+  const allChats = (q.data?.giftChats ?? []).slice().sort((a, b) => a.createdAt - b.createdAt);
+  const giftChatsByRecipient = new Map<string, typeof allChats>();
+  for (const ch of allChats) {
+    const rid = ch.recipient?.id;
+    if (!rid || rid === me?.id) continue;
+    if (!giftChatsByRecipient.has(rid)) giftChatsByRecipient.set(rid, []);
+    giftChatsByRecipient.get(rid)!.push(ch);
+  }
+  const isWishlistOnlyMode = ex.mode === "wishlist-only";
+  const mySwaps = (q.data?.members ?? [])
+    .filter((m) => m.group)
+    .map((m) => {
+      const mine = (m.exchanges ?? []).slice().sort((a, b) => b.year - a.year || b.createdAt - a.createdAt);
+      const latest = mine[0] ?? (m.group!.exchanges ?? []).slice().sort((a, b) => b.year - a.year || b.createdAt - a.createdAt)[0];
+      return latest
+        ? {
+            groupId: m.group!.id,
+            groupName: m.group!.name,
+            exchangeId: latest.id,
+            year: latest.year,
+            mode: latest.mode,
+            status: latest.status,
+          }
+        : null;
+    })
+    .filter((x): x is NonNullable<typeof x> => !!x)
+    .sort((a, b) => a.groupName.localeCompare(b.groupName));
 
   return {
     isLoading: false,
@@ -57,17 +95,23 @@ export function useExchange(exchangeId: string, userId: string) {
       ex,
       group,
       isAdmin,
+      isWishlistOnlyMode,
       people,
       me,
       meInGroup,
+      managedKids,
       assignments,
       myAssignment,
       myMatch,
       gifts,
       giftsByOwner,
+      giftChatsByRecipient,
       myRows,
       myClaimIds,
+      questionsForMe,
+      questionsFromMe,
       years,
+      mySwaps,
       organizers,
       drawn: ex.status === "drawn",
     },

@@ -17,6 +17,7 @@ const _schema = i.schema({
     exchanges: i.entity({
       year: i.number().indexed(),
       title: i.string(),
+      mode: i.string().optional(), // "secret-santa" (default) | "wishlist-only" (Family Christmas List Organizer)
       budgetCents: i.number().optional(), // per giver, total
       status: i.string(), // "open" | "drawn"
       drawnAt: i.number().optional(),
@@ -34,6 +35,9 @@ const _schema = i.schema({
       email: i.string().optional(), // set by organizer or on join; lowercase
       notes: i.string().optional(), // sizes, likes, "please avoid"
       avatar: i.string().optional(), // Christmas character key, see src/components/avatars.tsx
+      wishlistOnly: i.boolean().optional(), // managed kid/grandparent profile: excluded from Secret Santa draw
+      managedByMemberId: i.string().optional(), // parent/organizer member id who manages this wishlist
+      nudgedAt: i.number().optional(), // anonymous Secret Santa wishlist nudge timestamp
       joinedAt: i.number().optional(),
       createdAt: i.number(),
     }),
@@ -44,6 +48,7 @@ const _schema = i.schema({
       usedAt: i.number().optional(),
     }),
     exclusions: i.entity({
+      reason: i.string().optional(), // "Spouses / Partners" | "Same household" | "Parent & child" | "Siblings"
       createdAt: i.number(),
     }),
     assignments: i.entity({
@@ -61,22 +66,44 @@ const _schema = i.schema({
       color: i.string().optional(),
       imageUrl: i.string().optional(),
       note: i.string().optional(),
+      starred: i.boolean().optional(), // Top wish highlight
       createdAt: i.number().indexed(),
     }),
     // "Someone has this covered." Hidden from the person who wished for it.
     claims: i.entity({
+      giftSlot: i.string().unique().indexed().optional(), // atomic lock: giftId
       status: i.string(), // "reserved" | "purchased"
+      buyerName: i.string().optional(), // populated ONLY in wishlist-only mode (hidden from gift owner by instant.perms.ts)
       updatedAt: i.number(),
     }),
     // Who covered it. Only the buyer can see this row.
     claimBuyers: i.entity({
       status: i.string(),
+      stage: i.string().optional(), // "reserved" | "ordered" | "arrived" | "wrapped"
       giftTitle: i.string(),
       recipientName: i.string(),
-      recipientId: i.string(),
-      giftId: i.string(),
+      recipientId: i.string().indexed(),
+      giftId: i.string().indexed(),
       priceCents: i.number().optional(),
       updatedAt: i.number().indexed(),
+    }),
+    // Anonymous Secret Santa Q&A ("North Pole Postbox").
+    // askerUserId is field-restricted in instant.perms.ts so recipient can never inspect who asked.
+    secretQuestions: i.entity({
+      askerUserId: i.string(),
+      question: i.string(),
+      answer: i.string().optional(),
+      createdAt: i.number().indexed(),
+      answeredAt: i.number().optional(),
+    }),
+    // Secret Family Gift Chat per recipient ("Behind-the-Scenes Huddle").
+    // Completely hidden from the recipient at the database permission layer (instant.perms.ts)!
+    giftChats: i.entity({
+      authorId: i.string(),
+      authorName: i.string(),
+      authorAvatar: i.string().optional(),
+      body: i.string(),
+      createdAt: i.number().indexed(),
     }),
   },
   links: {
@@ -156,11 +183,28 @@ const _schema = i.schema({
       forward: { on: "claimBuyers", has: "one", label: "exchange", onDelete: "cascade" },
       reverse: { on: "exchanges", has: "many", label: "claimBuyers" },
     },
+    secretQuestionExchange: {
+      forward: { on: "secretQuestions", has: "one", label: "exchange", onDelete: "cascade" },
+      reverse: { on: "exchanges", has: "many", label: "secretQuestions" },
+    },
+    secretQuestionRecipient: {
+      forward: { on: "secretQuestions", has: "one", label: "recipient", onDelete: "cascade" },
+      reverse: { on: "members", has: "many", label: "secretQuestions" },
+    },
+    giftChatExchange: {
+      forward: { on: "giftChats", has: "one", label: "exchange", onDelete: "cascade" },
+      reverse: { on: "exchanges", has: "many", label: "giftChats" },
+    },
+    giftChatRecipient: {
+      forward: { on: "giftChats", has: "one", label: "recipient", onDelete: "cascade" },
+      reverse: { on: "members", has: "many", label: "giftChats" },
+    },
   },
   rooms: {},
 });
 
 type _AppSchema = typeof _schema;
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type
 interface AppSchema extends _AppSchema {}
 const schema: AppSchema = _schema;
 

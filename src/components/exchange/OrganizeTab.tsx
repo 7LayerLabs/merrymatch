@@ -2,38 +2,74 @@
 
 import { motion } from "motion/react";
 import {
-  Ban,
   CalendarPlus,
   Check,
   Copy,
   Download,
+  Gift,
   Lock,
   LockOpen,
+  Mail,
   MoreHorizontal,
+  PartyPopper,
   Pencil,
   RotateCcw,
   Send,
   Settings2,
   Shuffle,
+  Smartphone,
   Trash2,
   UserPlus,
   Users,
+  Wand2,
 } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
 import { firstName, formatMoney, isEmail } from "@/lib/format";
+import { Snow, Starburst } from "../art";
+import { EnvelopeReveal } from "../Envelope";
+import { DrawCeremony } from "../motion/DrawCeremony";
+import { PolarAuroraSky } from "../motion/NorthPoleScenes";
 import { Avatar, Button, Confirm, Field, Modal, Pill, Toggle, copyText, useToast } from "../ui";
+import { RestrictionsManager } from "./RestrictionsManager";
+import { PassPhonePartyModal } from "./PassPhonePartyModal";
+import { SetupWizardModal } from "./SetupWizardModal";
 import type { Model, Person } from "./useExchange";
 
-export function OrganizeTab({ m }: { m: Model }) {
-  const joined = m.people.filter((p) => p.joinedAt).length;
+export function OrganizeTab({
+  m,
+  go,
+  autoOpenWizard,
+  onDrawComplete,
+}: {
+  m: Model;
+  go?: (tab: string, person?: string) => void;
+  autoOpenWizard?: boolean;
+  onDrawComplete?: () => void;
+}) {
+  const toast = useToast();
+  const [wizardOpen, setWizardOpen] = useState(!!autoOpenWizard);
+  const [partyOpen, setPartyOpen] = useState(false);
+  const [wizardCeremony, setWizardCeremony] = useState(false);
+  const drawPeople = m.people.filter((p) => !p.wishlistOnly);
+  const noEmailDrawPeople = drawPeople.filter((p) => !p.joinedAt);
+  const emailDrawCount = drawPeople.length - noEmailDrawPeople.length;
+  const joined = drawPeople.filter((p) => p.joinedAt).length;
   const withLists = m.people.filter((p) => (m.giftsByOwner.get(p.id) ?? []).length > 0).length;
+  const restrictionEdges = (m.ex.exclusions ?? [])
+    .filter((e) => e.from && e.to)
+    .map((e) => ({ id: e.id, fromId: e.from!.id, toId: e.to!.id, reason: e.reason }));
   const steps = [
-    { label: "Add people", done: m.people.length >= 3 },
-    { label: "Everyone joined", done: joined === m.people.length && m.people.length >= 3 },
+    { label: "Add people", done: drawPeople.length >= 3 },
+    { label: "Everyone joined", done: joined === drawPeople.length && drawPeople.length >= 3 },
     { label: "Names drawn", done: m.drawn },
   ];
+  const finishDrawCeremony = () => {
+    setWizardCeremony(false);
+    if (onDrawComplete) onDrawComplete();
+    else go?.("match");
+  };
   return (
     <div className="grid gap-5">
       <div className="card overflow-hidden">
@@ -42,7 +78,7 @@ export function OrganizeTab({ m }: { m: Model }) {
           <div>
             <div className="eyebrow text-coral-2">Organizer</div>
             <h2 className="font-display text-[24px] font-semibold text-pine">{m.ex.title}</h2>
-            <div className="mt-3 flex flex-wrap gap-2">
+            <div className="mt-3 flex flex-wrap items-center gap-2">
               {steps.map((s, i) => (
                 <span
                   key={s.label}
@@ -54,6 +90,22 @@ export function OrganizeTab({ m }: { m: Model }) {
                   {s.label}
                 </span>
               ))}
+              <button
+                type="button"
+                onClick={() => setWizardOpen(true)}
+                className="inline-flex items-center gap-1.5 rounded-full bg-gold/25 px-3 py-1 text-[12.5px] font-semibold text-pine ring-1 ring-gold/55 transition hover:bg-gold/40"
+              >
+                <Wand2 className="h-3.5 w-3.5 text-coral-2" /> Setup wizard
+              </button>
+              {m.drawn && !m.isWishlistOnlyMode && noEmailDrawPeople.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => setPartyOpen(true)}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-pine px-3 py-1 text-[12.5px] font-semibold text-cream shadow-xs transition hover:bg-pine-2"
+                >
+                  <PartyPopper className="h-3.5 w-3.5 text-gold" /> Party Mode ({noEmailDrawPeople.length})
+                </button>
+              ) : null}
             </div>
           </div>
           <div className="flex gap-6 text-center">
@@ -64,22 +116,109 @@ export function OrganizeTab({ m }: { m: Model }) {
         </div>
       </div>
 
-      <div className="lg:hidden">
-        <DrawCard m={m} />
-      </div>
+      <PassPhonePartyModal
+        open={partyOpen}
+        onClose={() => setPartyOpen(false)}
+        exchangeTitle={m.ex.title}
+        players={noEmailDrawPeople.map((p) => ({
+          id: p.id,
+          name: p.name,
+          avatar: p.avatar,
+          revealed: !!m.assignments.find((a) => a.giver?.id === p.id)?.revealedAt,
+        }))}
+        skippedEmailCount={emailDrawCount}
+        onRevealPlayer={async (player) =>
+          api<{ giverName: string; recipientId: string; recipientName: string; budgetCents: number | null }>(
+            "revealNoEmailMatch",
+            { exchangeId: m.ex.id, memberId: player.id },
+          )
+        }
+      />
+
+      <SetupWizardModal
+        open={wizardOpen}
+        onClose={() => setWizardOpen(false)}
+        exchangeTitle={m.ex.title}
+        isWishlistOnlyMode={m.isWishlistOnlyMode}
+        drawn={m.drawn}
+        people={m.people}
+        budgetCents={m.ex.budgetCents ?? null}
+        noSwapPairs={!!m.ex.noSwapPairs}
+        avoidLastYear={!!m.ex.avoidLastYear}
+        supportsAvoidLastYear
+        edges={restrictionEdges}
+        onAddMembers={async (members) => {
+          const r = await api<{ added: number }>("addMembersBulk", { exchangeId: m.ex.id, members });
+          if (r.added > 0) {
+            toast.ok(`Added ${r.added} ${r.added === 1 ? "person" : "people"} to the swap!`);
+          }
+        }}
+        onSaveSettings={async ({ budget, noSwapPairs, avoidLastYear }) => {
+          await api("updateSettings", {
+            exchangeId: m.ex.id,
+            budget,
+            ...(m.drawn ? {} : { noSwapPairs, avoidLastYear }),
+          });
+          toast.ok("Price limit & rules saved.");
+        }}
+        onAddRestriction={async (from, to, reason) => {
+          try {
+            await api("addExclusion", { exchangeId: m.ex.id, from, to, reason });
+            toast.ok("Restriction saved — visible to everyone.");
+          } catch (err) {
+            toast.err(err);
+          }
+        }}
+        onRemoveRestriction={async (rule) => {
+          try {
+            await api("removeExclusion", { exchangeId: m.ex.id, from: rule.a, to: rule.b });
+          } catch (err) {
+            toast.err(err);
+          }
+        }}
+        onDrawNow={async () => {
+          const r = await api<{ avoidedLastYear: boolean; hadLastYear: boolean }>("draw", { exchangeId: m.ex.id });
+          setWizardCeremony(true);
+          if (r.hadLastYear && !r.avoidedLastYear) {
+            toast.ok("Names drawn! The rules didn't allow avoiding every repeat from last year.");
+          }
+        }}
+      />
+      <DrawCeremony
+        open={wizardCeremony}
+        people={drawPeople}
+        onDone={finishDrawCeremony}
+      />
+
+      {!m.isWishlistOnlyMode ? (
+        <div className="lg:hidden">
+          <DrawCard m={m} go={go} onDrawComplete={onDrawComplete} onOpenParty={() => setPartyOpen(true)} noEmailCount={noEmailDrawPeople.length} />
+        </div>
+      ) : null}
       <div className="grid gap-5 lg:grid-cols-[1.35fr_1fr]">
         <div className="grid content-start gap-5">
-          <PeopleCard m={m} />
-          <RulesEditor m={m} />
+          <PeopleCard m={m} go={go} />
         </div>
         <div className="grid content-start gap-5">
-          <div className="hidden lg:block">
-            <DrawCard m={m} />
-          </div>
+          {!m.isWishlistOnlyMode ? (
+            <div className="hidden lg:block">
+              <DrawCard m={m} go={go} onDrawComplete={onDrawComplete} onOpenParty={() => setPartyOpen(true)} noEmailCount={noEmailDrawPeople.length} />
+            </div>
+          ) : (
+            <div className="card bg-pine p-5 text-cream">
+              <div className="eyebrow text-gold">Family Christmas List Organizer</div>
+              <div className="mt-1 font-display text-[22px] font-bold">No Secret Santa draw needed</div>
+              <p className="mt-1.5 text-[13px] text-cream/80">
+                Everyone shares adult &amp; kid wishlists, claims gifts so nobody buys twice, and coordinates privately in each person&apos;s Secret Gift Chat (hidden from the list owner).
+              </p>
+            </div>
+          )}
           <SettingsCard m={m} />
           <ToolsCard m={m} />
         </div>
       </div>
+
+      {!m.isWishlistOnlyMode ? <RulesEditor m={m} /> : null}
     </div>
   );
 }
@@ -109,10 +248,13 @@ function inviteMessage(name: string, group: string, year: number, url: string) {
   return `Hi ${firstName(name)}! You're in the ${group} Secret Santa for Christmas ${year}. Tap this link to join and add your wishlist:\n\n${url}\n\nThis link is just for you and works one time.`;
 }
 
-function PeopleCard({ m }: { m: Model }) {
+function PeopleCard({ m, go }: { m: Model; go?: (tab: string, person?: string) => void }) {
   const toast = useToast();
   const [name, setName] = useState("");
   const [email, setEmail] = useState("");
+  const [memberKind, setMemberKind] = useState<"draw" | "draw-no-email" | "lists-only" | "kid">(
+    m.isWishlistOnlyMode ? "lists-only" : "draw",
+  );
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [showEmail, setShowEmail] = useState(false);
@@ -122,13 +264,32 @@ function PeopleCard({ m }: { m: Model }) {
     e.preventDefault();
     setError("");
     if (!name.trim()) return setError("Enter a name.");
-    if (email && !isEmail(email)) return setError("That email doesn't look right.");
+    const isNoEmail = memberKind === "kid" || memberKind === "draw-no-email";
+    const skipDraw = m.isWishlistOnlyMode || memberKind === "lists-only" || memberKind === "kid";
+    if (!isNoEmail && email && !isEmail(email)) return setError("That email doesn't look right.");
     setBusy(true);
     try {
-      const r = await api<{ rewired: boolean }>("addMember", { exchangeId: m.ex.id, name, email: email || undefined });
-      toast.ok(r.rewired ? `${name.trim()} is in, and slotted into the draw.` : `${name.trim()} added. Now send their invite.`);
+      const r = await api<{ rewired: boolean }>("addMember", {
+        exchangeId: m.ex.id,
+        name,
+        email: isNoEmail ? undefined : email || undefined,
+        wishlistOnly: skipDraw,
+        managed: isNoEmail,
+      });
+      toast.ok(
+        memberKind === "draw-no-email"
+          ? `${name.trim()} added to the draw (no email needed)! Manage their list under My List & hand them your phone to reveal their match.`
+          : memberKind === "kid"
+            ? `${name.trim()}'s kid list added! Manage it anytime from My List.`
+            : skipDraw
+              ? `${name.trim()} added for Wishlists & Family Shopping (skips Secret Santa). Send their invite!`
+              : r.rewired
+                ? `${name.trim()} is in, and slotted into the draw.`
+                : `${name.trim()} added. Now send their invite.`,
+      );
       setName("");
       setEmail("");
+      setMemberKind(m.isWishlistOnlyMode ? "lists-only" : "draw");
     } catch (err) {
       setError((err as Error).message);
     } finally {
@@ -141,34 +302,84 @@ function PeopleCard({ m }: { m: Model }) {
       <SectionTitle icon={<Users className="h-4 w-4" />} title="People" right={<Pill>{m.people.length}</Pill>} />
       <div className="grid gap-1">
         {m.people.map((p) => (
-          <PersonRow key={p.id} p={p} m={m} />
+          <PersonRow key={p.id} p={p} m={m} go={go} />
         ))}
       </div>
 
       <form onSubmit={add} className="mt-4 rounded-2xl bg-paper p-3 ring-1 ring-[var(--line)]">
         <div className="flex gap-2">
-          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Add a name, like Aunt Linda" maxLength={40} />
+          <input className="input" value={name} onChange={(e) => setName(e.target.value)} placeholder="Add a name, like Aunt Linda or Leo" maxLength={40} />
           <Button type="submit" loading={busy} icon={<UserPlus className="h-4 w-4" />}>
             Add
           </Button>
         </div>
-        {showEmail ? (
-          <input
-            className="input mt-2"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            placeholder="Their email (optional)"
-            inputMode="email"
-            autoComplete="off"
-          />
-        ) : (
-          <button type="button" onClick={() => setShowEmail(true)} className="mt-2 text-[12.5px] font-semibold text-muted hover:text-pine">
-            + Lock their invite to an email address
+        <div className="mt-2.5 flex flex-wrap gap-1.5">
+          {!m.isWishlistOnlyMode ? (
+            <>
+              <button
+                type="button"
+                onClick={() => setMemberKind("draw")}
+                className={`rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
+                  memberKind === "draw" ? "bg-pine text-cream" : "bg-white text-pine ring-1 ring-[var(--line)] hover:bg-pine/[0.05]"
+                }`}
+              >
+                In Secret Santa (email)
+              </button>
+              <button
+                type="button"
+                onClick={() => setMemberKind("draw-no-email")}
+                className={`rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
+                  memberKind === "draw-no-email" ? "bg-pine text-cream" : "bg-white text-pine ring-1 ring-[var(--line)] hover:bg-pine/[0.05]"
+                }`}
+              >
+                In Secret Santa — no email (kid / parent-managed)
+              </button>
+            </>
+          ) : null}
+          <button
+            type="button"
+            onClick={() => setMemberKind("lists-only")}
+            className={`rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
+              memberKind === "lists-only" ? "bg-pine text-cream" : "bg-white text-pine ring-1 ring-[var(--line)] hover:bg-pine/[0.05]"
+            }`}
+          >
+            {m.isWishlistOnlyMode ? "Adult / Teen (own login)" : "Lists only (skips draw)"}
           </button>
+          <button
+            type="button"
+            onClick={() => setMemberKind("kid")}
+            className={`rounded-lg px-2.5 py-1 text-[12px] font-semibold transition ${
+              memberKind === "kid" ? "bg-pine text-cream" : "bg-white text-pine ring-1 ring-[var(--line)] hover:bg-pine/[0.05]"
+            }`}
+          >
+            Kid list only (no draw)
+          </button>
+        </div>
+        {memberKind !== "kid" && memberKind !== "draw-no-email" ? (
+          showEmail ? (
+            <input
+              className="input mt-2"
+              value={email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="Their email (optional)"
+              inputMode="email"
+              autoComplete="off"
+            />
+          ) : (
+            <button type="button" onClick={() => setShowEmail(true)} className="mt-2 text-[12.5px] font-semibold text-muted hover:text-pine">
+              + Lock their invite to an email address
+            </button>
+          )
+        ) : (
+          <p className="mt-2 text-[12px] text-muted">
+            {memberKind === "draw-no-email"
+              ? "No email required — they draw a name and get drawn! Manage their wishlist from My List, and after drawing, tap Reveal to hand them your phone."
+              : "No email required — manage their wishlist anytime from My List (won't draw a Secret Santa name)."}
+          </p>
         )}
         {error ? <p className="mt-2 text-[13px] font-medium text-coral-2">{error}</p> : null}
-        {m.drawn ? (
-          <p className="mt-2 text-[12px] text-muted">Names are already drawn. New people get slotted in, and one person gets a new match.</p>
+        {m.drawn && (memberKind === "draw" || memberKind === "draw-no-email") && !m.isWishlistOnlyMode ? (
+          <p className="mt-2 text-[12px] text-muted">Names are already drawn. New Secret Santa players get slotted in, and one person gets a new match (or use Reset pool).</p>
         ) : null}
       </form>
 
@@ -199,16 +410,18 @@ function PeopleCard({ m }: { m: Model }) {
   );
 }
 
-function PersonRow({ p, m }: { p: Person; m: Model }) {
+function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, person?: string) => void }) {
   const toast = useToast();
   const [busy, setBusy] = useState(false);
   const [menu, setMenu] = useState(false);
   const [edit, setEdit] = useState(false);
+  const [revealOpen, setRevealOpen] = useState(false);
   const [confirm, setConfirm] = useState<"remove" | "reset" | null>(null);
   const [link, setLink] = useState<{ url: string; message: string } | null>(null);
   const isMe = p.id === m.me?.id;
   const giftCount = (m.giftsByOwner.get(p.id) ?? []).length;
   const menuRef = useRef<HTMLDivElement>(null);
+  const canPassPhoneReveal = m.drawn && !m.isWishlistOnlyMode && !p.joinedAt && !p.wishlistOnly;
 
   useEffect(() => {
     if (!menu) return;
@@ -233,30 +446,46 @@ function PersonRow({ p, m }: { p: Person; m: Model }) {
   };
 
   return (
-    <div className="flex items-center gap-3 rounded-xl px-2 py-2 hover:bg-pine/[0.03]">
+    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-2 py-2.5 hover:bg-pine/[0.03] sm:flex-nowrap">
       <Avatar name={p.name} avatar={p.avatar} size={34} />
-      <div className="min-w-0 flex-1">
-        <div className="flex items-center gap-1.5 truncate text-[14.5px] font-semibold">
+      <div className="min-w-[140px] flex-1">
+        <div className="flex flex-wrap items-center gap-1.5 text-[14.5px] font-semibold">
           {p.name}
           {p.role === "organizer" ? <Pill tone="gold">Organizer</Pill> : null}
+          {p.managedByMemberId && !p.wishlistOnly ? (
+            <Pill tone="gold">No email · In draw</Pill>
+          ) : p.managedByMemberId ? (
+            <Pill tone="teal">Kid list</Pill>
+          ) : p.wishlistOnly && !m.isWishlistOnlyMode ? (
+            <Pill tone="teal">Lists only</Pill>
+          ) : null}
           {isMe ? <span className="text-[12px] font-normal text-muted">(you)</span> : null}
         </div>
         <div className="truncate text-[12.5px] text-muted">
-          {p.joinedAt ? (
+          {p.managedByMemberId && !p.wishlistOnly ? (
+            <>No email needed · In draw · {giftCount} {giftCount === 1 ? "idea" : "ideas"}</>
+          ) : p.managedByMemberId ? (
+            <>Managed kid wishlist · {giftCount} {giftCount === 1 ? "idea" : "ideas"}</>
+          ) : p.joinedAt ? (
             <>
               <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-[#3f8a5a] align-middle" />
               <span className="font-semibold text-pine-2">Joined</span>
+              {p.wishlistOnly && !m.isWishlistOnlyMode ? " · Skips draw" : ""}
               {` · ${giftCount} ${giftCount === 1 ? "idea" : "ideas"}`}
             </>
           ) : (
             <>
               <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-gold-2 align-middle" />
-              Not joined yet
+              No email yet{p.wishlistOnly && !m.isWishlistOnlyMode ? " · Skips Secret Santa" : " · Still in draw"}
             </>
           )}
         </div>
       </div>
-      {!p.joinedAt ? (
+      {canPassPhoneReveal ? (
+        <Button size="sm" variant="gold" onClick={() => setRevealOpen(true)} icon={<Mail className="h-3.5 w-3.5" />}>
+          Reveal for {firstName(p.name)}
+        </Button>
+      ) : !p.joinedAt && !p.managedByMemberId ? (
         <Button size="sm" variant="secondary" loading={busy} onClick={invite} icon={<Copy className="h-3.5 w-3.5" />}>
           Copy invite
         </Button>
@@ -281,6 +510,46 @@ function PersonRow({ p, m }: { p: Person; m: Model }) {
               <MenuItem icon={<Pencil className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), setEdit(true))}>
                 Edit name{p.joinedAt ? "" : " or email"}
               </MenuItem>
+              {!p.joinedAt ? (
+                <MenuItem
+                  icon={<Smartphone className="h-3.5 w-3.5" />}
+                  onClick={async () => {
+                    setMenu(false);
+                    try {
+                      await api("updateMember", { exchangeId: m.ex.id, memberId: p.id, managed: !p.managedByMemberId });
+                      toast.ok(
+                        p.managedByMemberId
+                          ? `${p.name} can now join with their own email invite.`
+                          : `${p.name} doesn't need an email — manage their wishlist under My List and hand them your phone to reveal their match!`,
+                      );
+                    } catch (e) {
+                      toast.err(e);
+                    }
+                  }}
+                >
+                  {p.managedByMemberId ? "Use email invite instead" : "No email needed (manage for them)"}
+                </MenuItem>
+              ) : null}
+              {!m.isWishlistOnlyMode && !m.drawn ? (
+                <MenuItem
+                  icon={<Shuffle className="h-3.5 w-3.5" />}
+                  onClick={async () => {
+                    setMenu(false);
+                    try {
+                      await api("updateMember", { exchangeId: m.ex.id, memberId: p.id, wishlistOnly: !p.wishlistOnly });
+                      toast.ok(
+                        p.wishlistOnly
+                          ? `${p.name} is now included in the Secret Santa draw.`
+                          : `${p.name} will skip Secret Santa (Lists & Family Shopping only).`,
+                      );
+                    } catch (e) {
+                      toast.err(e);
+                    }
+                  }}
+                >
+                  {p.wishlistOnly ? "Include in Secret Santa draw" : "Lists only (skip Secret Santa)"}
+                </MenuItem>
+              ) : null}
               {p.joinedAt ? (
                 <MenuItem icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), setConfirm("reset"))}>
                   Reset their sign-in
@@ -302,6 +571,7 @@ function PersonRow({ p, m }: { p: Person; m: Model }) {
 
       <InviteModal link={link} name={p.name} onClose={() => setLink(null)} />
       <EditPerson open={edit} onClose={() => setEdit(false)} p={p} m={m} />
+      <NoEmailRevealModal open={revealOpen} onClose={() => setRevealOpen(false)} p={p} m={m} go={go} />
       <Confirm
         open={confirm === "remove"}
         onClose={() => setConfirm(null)}
@@ -357,6 +627,105 @@ function PersonRow({ p, m }: { p: Person; m: Model }) {
   );
 }
 
+function NoEmailRevealModal({
+  open,
+  onClose,
+  p,
+  m,
+  go,
+}: {
+  open: boolean;
+  onClose: () => void;
+  p: Person;
+  m: Model;
+  go?: (tab: string, person?: string) => void;
+}) {
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [match, setMatch] = useState<{ recipientId: string; recipientName: string; budgetCents: number | null } | null>(null);
+
+  const handleClose = () => {
+    setMatch(null);
+    setError("");
+    setLoading(false);
+    onClose();
+  };
+
+  const reveal = async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const r = await api<{ recipientId: string; recipientName: string; budgetCents: number | null }>("revealNoEmailMatch", {
+        exchangeId: m.ex.id,
+        memberId: p.id,
+      });
+      setMatch(r);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <Modal open={open} onClose={handleClose} title={match ? `${firstName(p.name)}'s Secret Santa envelope` : `Hand screen to ${firstName(p.name)}`}>
+      {!match ? (
+        <div className="text-center">
+          <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gold/25 text-pine">
+            <Smartphone className="h-7 w-7" />
+          </div>
+          <h3 className="mt-3 font-display text-[24px] font-bold text-pine">
+            Hand the phone or screen to {firstName(p.name)}
+          </h3>
+          <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">
+            No email needed! Make sure nobody else is peeking, then let <strong>{firstName(p.name)}</strong> tap below to open their private
+            envelope. Nobody else&apos;s match is shown.
+          </p>
+          {error ? <p className="mt-3 text-[13px] font-medium text-coral-2">{error}</p> : null}
+          <div className="mt-5 flex flex-col gap-2">
+            <Button variant="gold" size="lg" className="w-full" loading={loading} onClick={reveal} icon={<Mail className="h-4 w-4" />}>
+              I&apos;m {firstName(p.name)} — open my envelope
+            </Button>
+            <Button variant="ghost" onClick={handleClose}>
+              Cancel
+            </Button>
+          </div>
+        </div>
+      ) : (
+        <div className="grid gap-4">
+          <EnvelopeReveal
+            forName={firstName(p.name)}
+            name={match.recipientName}
+            subtitle={match.budgetCents != null ? `Spending limit ${formatMoney(match.budgetCents)}` : undefined}
+          >
+            <div className="flex flex-wrap justify-center gap-2">
+              {go ? (
+                <Button
+                  variant="gold"
+                  onClick={() => {
+                    const rid = match.recipientId;
+                    handleClose();
+                    go("family", rid);
+                  }}
+                  icon={<Gift className="h-4 w-4" />}
+                >
+                  See {firstName(match.recipientName)}&apos;s wishlist
+                </Button>
+              ) : null}
+              <Button variant="glass" onClick={handleClose}>
+                Hide &amp; hand phone back
+              </Button>
+            </div>
+          </EnvelopeReveal>
+          <Button variant="secondary" className="w-full" onClick={handleClose}>
+            Hide match &amp; hand phone back
+          </Button>
+        </div>
+      )}
+    </Modal>
+  );
+}
+
 function MenuItem({ icon, children, onClick, danger }: { icon: React.ReactNode; children: React.ReactNode; onClick: () => void; danger?: boolean }) {
   return (
     <button
@@ -375,14 +744,22 @@ function InviteModal({ link, name, onClose }: { link: { url: string; message: st
   return (
     <Modal open={!!link} onClose={onClose} title={`Invite ${firstName(name)}`}>
       <p className="text-[13.5px] text-muted">Copied to your clipboard. Paste it into a text or email to {firstName(name)}.</p>
-      <div className="mt-3 whitespace-pre-line rounded-2xl bg-teal/20 p-4 text-[14px] leading-relaxed text-ink ring-1 ring-teal/50">{link?.message}</div>
+      <div className="mt-3 overflow-hidden whitespace-pre-line break-words rounded-2xl bg-teal/20 p-4 text-[14px] leading-relaxed text-ink ring-1 ring-teal/50 [overflow-wrap:anywhere]">
+        {link?.message}
+      </div>
       <div className="mt-4 flex flex-wrap gap-2">
         <Button
           variant="secondary"
           icon={<Copy className="h-4 w-4" />}
-          onClick={async () => ((await copyText(link!.message)) ? toast.ok("Copied again.") : toast.err("Couldn't copy. Press and hold the text to copy it."))}
+          onClick={async () => ((await copyText(link!.message)) ? toast.ok("Copied message.") : toast.err("Couldn't copy. Press and hold the text to copy it."))}
         >
           Copy message
+        </Button>
+        <Button
+          variant="ghost"
+          onClick={async () => ((await copyText(link!.url)) ? toast.ok("Copied link only.") : toast.err("Couldn't copy link."))}
+        >
+          Copy link only
         </Button>
         {canShare ? (
           <Button
@@ -469,125 +846,82 @@ function EditPerson({ open, onClose, p, m }: { open: boolean; onClose: () => voi
 
 function RulesEditor({ m }: { m: Model }) {
   const toast = useToast();
-  const [from, setFrom] = useState("");
-  const [to, setTo] = useState("");
-  const [both, setBoth] = useState(true);
-  const [busy, setBusy] = useState(false);
-  const rules = (m.ex.exclusions ?? []).filter((e) => e.from && e.to);
-  const name = (id: string) => m.people.find((p) => p.id === id)?.name ?? "Someone";
-  const locked = m.drawn;
+  const drawPeople = m.people.filter((p) => !p.wishlistOnly);
+  const edges = (m.ex.exclusions ?? [])
+    .filter((e) => e.from && e.to)
+    .map((e) => ({ id: e.id, fromId: e.from!.id, toId: e.to!.id, reason: e.reason }));
 
   return (
-    <div className="card p-5">
-      <SectionTitle icon={<Ban className="h-4 w-4" />} title="Who can't draw who" right={locked ? <Pill>Locked</Pill> : null} />
-      <p className="-mt-1 mb-3 text-[13px] text-muted">Spouses, kids who live together, anyone who&apos;d rather not. Everyone in the exchange can see these rules.</p>
-      {rules.length ? (
-        <div className="mb-3 grid gap-1.5">
-          {rules.map((r) => (
-            <div key={r.id} className="flex items-center gap-2 rounded-xl bg-paper px-3 py-2 text-[13.5px] ring-1 ring-[var(--line)]">
-              <span className="font-semibold">{name(r.from!.id)}</span>
-              <span className="text-muted">can&apos;t draw</span>
-              <span className="font-semibold">{name(r.to!.id)}</span>
-              {!locked ? (
-                <button
-                  className="ml-auto rounded-md p-1 text-muted hover:bg-coral/10 hover:text-coral-2"
-                  aria-label="Remove rule"
-                  onClick={async () => {
-                    try {
-                      await api("removeExclusion", { exchangeId: m.ex.id, exclusionId: r.id });
-                    } catch (e) {
-                      toast.err(e);
-                    }
-                  }}
-                >
-                  <Trash2 className="h-3.5 w-3.5" />
-                </button>
-              ) : null}
-            </div>
-          ))}
-        </div>
-      ) : (
-        <p className="mb-3 rounded-xl bg-paper px-3 py-2 text-[13px] text-muted ring-1 ring-[var(--line)]">No rules yet. Anyone can draw anyone.</p>
-      )}
-      {!locked ? (
-        <form
-          className="grid gap-2 sm:grid-cols-[1fr_auto_1fr_auto] sm:items-center"
-          onSubmit={async (e) => {
-            e.preventDefault();
-            if (!from || !to) return toast.err("Pick two people.");
-            setBusy(true);
-            try {
-              await api("addExclusion", { exchangeId: m.ex.id, from, to, both });
-              setFrom("");
-              setTo("");
-            } catch (err) {
-              toast.err(err);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        >
-          <select className="input" value={from} onChange={(e) => setFrom(e.target.value)} aria-label="Giver">
-            <option value="">Pick someone</option>
-            {m.people.map((p) => (
-              <option key={p.id} value={p.id}>
-                {p.name}
-              </option>
-            ))}
-          </select>
-          <span className="text-center text-[13px] text-muted">can&apos;t draw</span>
-          <select className="input" value={to} onChange={(e) => setTo(e.target.value)} aria-label="Recipient">
-            <option value="">Pick someone</option>
-            {m.people
-              .filter((p) => p.id !== from)
-              .map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-          </select>
-          <Button type="submit" loading={busy}>
-            Add rule
-          </Button>
-          <label className="flex items-center gap-2 text-[13px] text-muted sm:col-span-4">
-            <input type="checkbox" className="h-4 w-4 accent-[#214337]" checked={both} onChange={(e) => setBoth(e.target.checked)} />
-            Both ways (neither can draw the other)
-          </label>
-        </form>
-      ) : null}
-    </div>
+    <RestrictionsManager
+      people={drawPeople}
+      edges={edges}
+      locked={m.drawn}
+      noSwapPairs={!!m.ex.noSwapPairs}
+      onAddPair={async (from, to, reason) => {
+        try {
+          await api("addExclusion", { exchangeId: m.ex.id, from, to, reason });
+          toast.ok("Restriction saved — visible to everyone.");
+        } catch (err) {
+          toast.err(err);
+        }
+      }}
+      onRemoveRule={async (rule) => {
+        try {
+          await api("removeExclusion", { exchangeId: m.ex.id, from: rule.a, to: rule.b });
+        } catch (err) {
+          toast.err(err);
+        }
+      }}
+    />
   );
 }
 
 /* ---------------- Draw + seal ---------------- */
 
-function DrawCard({ m }: { m: Model }) {
+function DrawCard({
+  m,
+  go,
+  onDrawComplete,
+  onOpenParty,
+  noEmailCount = 0,
+}: {
+  m: Model;
+  go?: (tab: string) => void;
+  onDrawComplete?: () => void;
+  onOpenParty?: () => void;
+  noEmailCount?: number;
+}) {
   const toast = useToast();
   const [confirmDraw, setConfirmDraw] = useState(false);
+  const [ceremony, setCeremony] = useState(false);
   const [confirmSeal, setConfirmSeal] = useState(false);
-  const notJoined = m.people.filter((p) => !p.joinedAt);
+  const [confirmReset, setConfirmReset] = useState(false);
+  const drawPeople = m.people.filter((p) => !p.wishlistOnly);
+  const notJoined = drawPeople.filter((p) => !p.joinedAt);
   const name = (id?: string) => m.people.find((p) => p.id === id)?.name ?? "Someone";
 
   if (!m.drawn) {
     return (
-      <div className="relative overflow-hidden rounded-[22px] bg-pine p-5 text-cream">
-        <div className="absolute -right-8 -top-8 h-32 w-32 rounded-full bg-gold/15" />
-        <div className="relative">
+      <div className="relative overflow-hidden rounded-[22px] bg-[#122b23] p-5 text-cream shadow-[var(--shadow-lg)] ring-1 ring-gold/20">
+        <PolarAuroraSky intensity={0.85} />
+        <Snow count={16} />
+        <Starburst size={15} className="right-4 top-4" />
+        <div className="relative z-10">
           <div className="flex items-center gap-2">
             <Shuffle className="h-4 w-4 text-gold" />
-            <h3 className="font-display text-[19px] font-semibold">Draw names</h3>
+            <h3 className="font-display text-[21px] font-bold">Draw names</h3>
           </div>
           <p className="mt-1 text-[13.5px] text-cream/75">
             One tap matches everyone and follows every rule. Each person sees only their own envelope. Not even you can see the list.
           </p>
           {notJoined.length ? (
             <p className="mt-3 rounded-xl bg-white/10 px-3 py-2 text-[12.5px] text-cream/85">
-              {notJoined.length} {notJoined.length === 1 ? "person hasn't" : "people haven't"} joined yet. You can still draw. They&apos;ll see their match
-              when they sign in.
+              {notJoined.length} {notJoined.length === 1 ? "person hasn't" : "people haven't"} signed in by email — you can still draw right now!
+              Kids or anyone without email can open their envelope right on your phone using the <strong>Reveal</strong> button next to their name.
             </p>
           ) : null}
-          <Button variant="gold" size="lg" className="mt-4 w-full" disabled={m.people.length < 3} onClick={() => setConfirmDraw(true)} icon={<Shuffle className="h-4 w-4" />}>
-            {m.people.length < 3 ? "Add at least 3 people" : `Draw names for ${m.people.length}`}
+          <Button variant="gold" size="lg" className="mt-4 w-full" disabled={drawPeople.length < 3} onClick={() => setConfirmDraw(true)} icon={<Shuffle className="h-4 w-4" />}>
+            {drawPeople.length < 3 ? "Add at least 3 people" : `Draw names for ${drawPeople.length}`}
           </Button>
         </div>
         <Confirm
@@ -604,14 +938,22 @@ function DrawCard({ m }: { m: Model }) {
           onConfirm={async () => {
             try {
               const r = await api<{ avoidedLastYear: boolean; hadLastYear: boolean }>("draw", { exchangeId: m.ex.id });
-              toast.ok(
-                r.hadLastYear && !r.avoidedLastYear
-                  ? "Names drawn! The rules didn't allow avoiding every repeat from last year."
-                  : "Names drawn! Everyone has an envelope waiting.",
-              );
+              setCeremony(true);
+              if (r.hadLastYear && !r.avoidedLastYear) {
+                toast.ok("Names drawn! The rules didn't allow avoiding every repeat from last year.");
+              }
             } catch (e) {
               toast.err(e);
             }
+          }}
+        />
+        <DrawCeremony
+          open={ceremony}
+          people={drawPeople}
+          onDone={() => {
+            setCeremony(false);
+            if (onDrawComplete) onDrawComplete();
+            else go?.("match");
           }}
         />
       </div>
@@ -644,15 +986,48 @@ function DrawCard({ m }: { m: Model }) {
               </div>
             ))}
         </div>
-      ) : (
-        <Button variant="secondary" className="mt-4 w-full" onClick={() => setConfirmSeal(true)} icon={<LockOpen className="h-4 w-4" />}>
-          Break the seal (emergency only)
+      ) : null}
+      <div className="mt-4 grid gap-2">
+        {noEmailCount > 0 && onOpenParty ? (
+          <Button variant="gold" className="w-full" onClick={onOpenParty} icon={<PartyPopper className="h-4 w-4" />}>
+            Pass-the-Phone Party Mode ({noEmailCount})
+          </Button>
+        ) : null}
+        <Button variant="secondary" className="w-full" onClick={() => setConfirmReset(true)} icon={<RotateCcw className="h-4 w-4" />}>
+          Reset pool &amp; unlock draw
         </Button>
-      )}
+        {!m.ex.sealOpen ? (
+          <Button variant="ghost" className="w-full" onClick={() => setConfirmSeal(true)} icon={<LockOpen className="h-4 w-4" />}>
+            Reveal match list (emergency only)
+          </Button>
+        ) : null}
+      </div>
+      <Confirm
+        open={confirmReset}
+        onClose={() => setConfirmReset(false)}
+        title="Reset the draw pool?"
+        danger
+        confirmLabel="Reset draw"
+        body={
+          <>
+            Clears everyone&apos;s current Secret Santa match and unlocks the restrictions board so you can add or remove people, adjust rules, and
+            draw fresh names. <span className="font-semibold">Everyone&apos;s accounts, sign-ins, wishlists, and gift chats stay intact</span> —
+            nobody needs to sign up again.
+          </>
+        }
+        onConfirm={async () => {
+          try {
+            await api("resetDraw", { exchangeId: m.ex.id });
+            toast.ok("Pool reset — everyone's accounts and wishlists are safe, and you can edit people or rules before redrawing.");
+          } catch (e) {
+            toast.err(e);
+          }
+        }}
+      />
       <Confirm
         open={confirmSeal}
         onClose={() => setConfirmSeal(false)}
-        title="Break the seal?"
+        title="Reveal the match list?"
         danger
         confirmLabel="Yes, open the list"
         body={
@@ -699,6 +1074,28 @@ function SettingsCard({ m }: { m: Model }) {
   return (
     <div className="card p-5">
       <SectionTitle icon={<Settings2 className="h-4 w-4" />} title="Settings" />
+      {!m.drawn ? (
+        <div className="mb-4 grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => api("updateSettings", { exchangeId: m.ex.id, mode: "secret-santa" }).then(() => toast.ok("Switched to Secret Santa + Lists.")).catch(toast.err)}
+            className={`rounded-xl border px-3 py-2 text-left text-[12px] transition ${
+              !m.isWishlistOnlyMode ? "border-pine bg-pine/[0.06] font-bold text-pine ring-1 ring-pine" : "border-[var(--line)] text-muted hover:bg-paper"
+            }`}
+          >
+            Secret Santa + Lists
+          </button>
+          <button
+            type="button"
+            onClick={() => api("updateSettings", { exchangeId: m.ex.id, mode: "wishlist-only" }).then(() => toast.ok("Switched to Family List Organizer (no draw).")).catch(toast.err)}
+            className={`rounded-xl border px-3 py-2 text-left text-[12px] transition ${
+              m.isWishlistOnlyMode ? "border-pine bg-pine/[0.06] font-bold text-pine ring-1 ring-pine" : "border-[var(--line)] text-muted hover:bg-paper"
+            }`}
+          >
+            Family List Organizer
+          </button>
+        </div>
+      ) : null}
       <form
         className="grid gap-3"
         onSubmit={async (e) => {
@@ -765,7 +1162,7 @@ function ToolsCard({ m }: { m: Model }) {
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
-      a.download = `merry-match-${m.group.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${new Date().toISOString().slice(0, 10)}.json`;
+      a.download = `sealed-santa-${m.group.name.toLowerCase().replace(/[^a-z0-9]+/g, "-")}-${new Date().toISOString().slice(0, 10)}.json`;
       document.body.appendChild(a);
       a.click();
       a.remove();
@@ -779,9 +1176,16 @@ function ToolsCard({ m }: { m: Model }) {
   };
 
   return (
-    <div className="card p-5">
-      <SectionTitle icon={<Download className="h-4 w-4" />} title="Keep it safe" />
-      <div className="grid gap-2">
+    <details className="card group p-5">
+      <summary className="flex cursor-pointer list-none items-center gap-2 font-display text-[18px] font-semibold text-pine [&::-webkit-details-marker]:hidden">
+        <span className="text-coral-2">
+          <Download className="h-4 w-4" />
+        </span>
+        <span>Backups &amp; next Christmas</span>
+        <span className="ml-auto text-[12px] font-semibold text-muted group-open:hidden">Show</span>
+        <span className="ml-auto hidden text-[12px] font-semibold text-muted group-open:inline">Hide</span>
+      </summary>
+      <div className="mt-3 grid gap-2">
         <Button variant="secondary" loading={busy === "backup"} onClick={download} icon={<Download className="h-4 w-4" />}>
           Download a backup
         </Button>
@@ -819,6 +1223,6 @@ function ToolsCard({ m }: { m: Model }) {
           }
         }}
       />
-    </div>
+    </details>
   );
 }

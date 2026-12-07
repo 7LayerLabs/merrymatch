@@ -8,6 +8,7 @@ import { db } from "@/lib/db";
 import { api } from "@/lib/api";
 import { firstName } from "@/lib/format";
 import { AuthFlow } from "@/components/AuthFlow";
+import { GoldenExpressTicket } from "@/components/motion/NorthPoleScenes";
 import { AuthShell, Splash } from "@/components/Shells";
 import { Button } from "@/components/ui";
 
@@ -95,12 +96,27 @@ function JoinInner() {
     );
 
   return (
-    <AuthShell>
-      <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} className="mb-6 rounded-2xl bg-pine p-4 text-cream">
-        <div className="eyebrow text-gold">You&apos;re invited</div>
-        <div className="mt-1 font-display text-[20px] font-semibold leading-tight">
+    <AuthShell
+      aside={
+        <GoldenExpressTicket
+          guestName={firstName(info.name)}
+          groupName={info.groupName}
+          year={info.year}
+        />
+      }
+    >
+      <motion.div
+        initial={{ opacity: 0, y: 8 }}
+        animate={{ opacity: 1, y: 0 }}
+        className="relative mb-6 overflow-hidden rounded-2xl border border-[#b47c28] bg-gradient-to-br from-[#fae8b4] via-[#edbd62] to-[#d49238] p-4 text-pine-3 shadow-sm"
+      >
+        <span className="absolute -left-2 top-1/2 h-4 w-4 -translate-y-1/2 rounded-full bg-card" aria-hidden />
+        <span className="absolute -right-2 top-1/2 h-4 w-4 -translate-y-1/2 rounded-full bg-card" aria-hidden />
+        <div className="font-engraved text-[9.5px] font-bold uppercase text-[#7c4d12]">
+          Golden Invite · {info.year ? `Christmas ${info.year}` : "North Pole Express"}
+        </div>
+        <div className="mt-1 font-display text-[22px] font-bold leading-tight text-pine-3">
           Hi {firstName(info.name)}! Join {info.groupName}
-          {info.year ? ` for Christmas ${info.year}` : ""}.
         </div>
       </motion.div>
       <AuthFlow
@@ -108,8 +124,8 @@ function JoinInner() {
         heading="Confirm it's you"
         sub={
           info.email
-            ? "We'll send a 6-digit code to the email your organizer has for you. After this, you can sign in on any device the same way."
-            : "Enter your email and we'll send you a 6-digit code. You'll use the same email to sign in on any device."
+            ? "Sign in with Google or a 6-digit code using the email your organizer has on file."
+            : "One tap with Google, or enter your email for a quick 6-digit code. You'll use the same email on any device."
         }
       />
     </AuthShell>

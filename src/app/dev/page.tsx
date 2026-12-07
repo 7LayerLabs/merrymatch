@@ -8,16 +8,14 @@ import { Logo } from "@/components/art";
 // Local testing helper. The server refuses it outside `next dev` with MM_DEV_LOGIN=1.
 // With no ?email it shows the test family from tests/seed-test10.mjs so you can hop between people.
 const TEST_FAMILY: [string, string, string][] = [
-  ["derek", "Derek", "Organizer. Runs the draw."],
-  ["sam", "Sam", "Has a list. Can't draw Jordan."],
-  ["jordan", "Jordan", "Has a list. Can't draw Sam."],
-  ["taylor", "Taylor", "Has a list."],
-  ["casey", "Casey", "Has a list."],
-  ["morgan", "Morgan", "No list yet."],
-  ["riley", "Riley", "No list yet."],
-  ["rose", "Grandma Rose", "Has a list and notes."],
-  ["mike", "Uncle Mike", "No list yet. Can't draw Aunt Lisa."],
-  ["lisa", "Aunt Lisa", "Has a list. Can't draw Uncle Mike."],
+  ["sarah", "Sarah", "Organizer. Runs the draw."],
+  ["mike", "Mike", "Family member."],
+  ["hannah", "Hannah", "Family member."],
+  ["chris", "Chris", "Family member."],
+  ["ben", "Ben", "Family member."],
+  ["maya", "Maya", "Family member."],
+  ["ruth", "Grandma Ruth", "Family member."],
+  ["leo", "Leo", "Kid list."],
 ];
 
 const noSubscribe = () => () => {};
@@ -47,7 +45,7 @@ export default function DevLogin() {
     <div className="mx-auto w-full max-w-2xl px-5 py-8">
       <Logo />
       <div className="eyebrow mt-8 text-coral-2">Test mode</div>
-      <h1 className="mt-1 font-script text-[38px] leading-tight text-pine">Be anyone in the Test Family</h1>
+      <h1 className="mt-1 font-display text-[38px] font-semibold leading-tight text-pine">Be anyone in the Test Family</h1>
       <p className="mt-2 text-[14px] text-muted">
         Tap a person to see the app as them. To see two people at once, open a second person in a private window. Come back to
         localhost:3020/dev any time to switch.

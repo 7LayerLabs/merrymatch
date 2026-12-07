@@ -49,6 +49,24 @@ const rules = {
   claimBuyers: {
     allow: { view: "auth.id in data.ref('buyer.user.id')", ...NO_WRITES },
   },
+  secretQuestions: {
+    // Only the Secret Santa who asked and the recipient can view; askerUserId is stripped for the recipient.
+    allow: {
+      view: "auth.id == data.askerUserId || auth.id in data.ref('recipient.user.id')",
+      ...NO_WRITES,
+    },
+    fields: {
+      askerUserId: "auth.id == data.askerUserId",
+    },
+  },
+  giftChats: {
+    // Everyone in the family EXCEPT the person this gift chat is about!
+    // The recipient can never read a single message about their own gifts.
+    allow: {
+      view: "auth.id in data.ref('exchange.group.members.user.id') && !(auth.id in data.ref('recipient.user.id'))",
+      ...NO_WRITES,
+    },
+  },
 } satisfies InstantRules;
 
 export default rules;

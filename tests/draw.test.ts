@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { runDraw, removeAfterDraw, addAfterDraw, isValid, type Pair, type Rule } from "../src/lib/draw.ts";
+import { runDraw, removeAfterDraw, addAfterDraw, isValid, checkRuleFairness, groupExclusionRules, type Rule } from "../src/lib/draw.ts";
 
 const ids = (n: number) => Array.from({ length: n }, (_, i) => `p${i}`);
 const blocked = (rules: Rule[]) => new Set(rules.map((r) => `${r.from}\u0000${r.to}`));
@@ -79,4 +79,54 @@ test("dropout and late joiner keep a valid draw and change few matches", () => {
     assert.ok(add.ok);
     if (add.ok) assert.ok(isValid(add.pairs, [...left, "new"], blocked(rules), true));
   }
+});
+
+test("checkRuleFairness allows fair couple rules and blocks forced rigged matches", () => {
+  const people = ["sarah", "mike", "hannah", "chris", "ben", "maya"];
+  // Fair mutual couple rule: each person still has 4-5 eligible matches
+  const fair = checkRuleFairness(
+    people,
+    [
+      { from: "sarah", to: "mike" },
+      { from: "mike", to: "sarah" },
+    ],
+    true,
+  );
+  assert.equal(fair.ok, true);
+  if (fair.ok) assert.equal(fair.minOptions, 4);
+
+  // Rigging attempt: block sarah from 4 of 5 people, leaving only 1 forced recipient!
+  const rigged = checkRuleFairness(
+    people,
+    [
+      { from: "sarah", to: "mike" },
+      { from: "mike", to: "sarah" },
+      { from: "sarah", to: "hannah" },
+      { from: "hannah", to: "sarah" },
+      { from: "sarah", to: "chris" },
+      { from: "chris", to: "sarah" },
+      { from: "sarah", to: "ben" },
+      { from: "ben", to: "sarah" },
+    ],
+    true,
+    (id) => id.toUpperCase(),
+  );
+  assert.equal(rigged.ok, false);
+  if (!rigged.ok) {
+    assert.equal(rigged.code, "FORCED_OUT");
+    assert.match(rigged.reason, /SARAH/);
+  }
+});
+
+test("groupExclusionRules collapses reciprocal pairs and keeps legacy one-way rules visible", () => {
+  const grouped = groupExclusionRules([
+    { id: "e1", fromId: "sarah", toId: "mike", reason: "Spouses / Partners" },
+    { id: "e2", fromId: "mike", toId: "sarah", reason: "Spouses / Partners" },
+    { id: "e3", fromId: "ben", toId: "maya", reason: null },
+  ]);
+  assert.equal(grouped.length, 2);
+  const couple = grouped.find((g) => g.ids.includes("e1"));
+  assert.ok(couple && couple.mutual && couple.ids.length === 2 && couple.reason === "Spouses / Partners");
+  const single = grouped.find((g) => g.ids.includes("e3"));
+  assert.ok(single && !single.mutual && single.ids.length === 1);
 });

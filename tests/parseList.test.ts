@@ -74,3 +74,43 @@ test("note titles are not gifts", () => {
   assert.deepEqual(titles("Christmas list for 2026\nSocks"), ["Socks"]);
   assert.deepEqual(titles("List of books to read\nSocks"), ["List of books to read", "Socks"]);
 });
+
+test("Apple Notes checklists, rich link domain subtitles, and detail lines", () => {
+  const raw = [
+    "○ Stanley Quencher 40 oz",
+    "target.com",
+    "https://www.target.com/p/stanley-quencher/-/A-1",
+    "Size 40oz, Color Rose Quartz",
+    "● Cozy UGG slippers ~$95",
+    "✓ Wool beanie ($22-$30)",
+  ].join("\n");
+  const r = parseList(raw);
+  assert.equal(r.gifts.length, 3);
+  assert.equal(r.gifts[0].title, "Stanley Quencher 40 oz");
+  assert.equal(r.gifts[0].store, "Target");
+  assert.equal(r.gifts[0].size, "40oz");
+  assert.equal(r.gifts[0].color, "Rose Quartz");
+  assert.equal(r.gifts[1].title, "Cozy UGG slippers");
+  assert.equal(r.gifts[1].priceCents, 9500);
+  assert.equal(r.gifts[2].title, "Wool beanie");
+  assert.equal(r.gifts[2].priceCents, 2200);
+});
+
+test("Samsung Notes checkboxes and numbered notes", () => {
+  const raw = [
+    "[ ] Kindle Paperwhite case $24.99",
+    "[v] Yeti Rambler 20oz https://www.yeti.com/drinkware/rambler-20",
+    "□ Nike socks size L",
+    "1) AirTag 4-pack around $79",
+  ].join("\n");
+  const r = parseList(raw);
+  assert.equal(r.gifts.length, 4);
+  assert.deepEqual(
+    r.gifts.map((g) => g.title),
+    ["Kindle Paperwhite case", "Yeti Rambler 20oz", "Nike socks", "AirTag 4-pack"],
+  );
+  assert.equal(r.gifts[0].priceCents, 2499);
+  assert.equal(r.gifts[1].store, "YETI");
+  assert.equal(r.gifts[2].size, "L");
+  assert.equal(r.gifts[3].priceCents, 7900);
+});

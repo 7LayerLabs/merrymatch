@@ -11,15 +11,40 @@ function friendly(e: unknown): string {
   const msg = String((e as { body?: { message?: string }; message?: string })?.body?.message ?? (e as Error)?.message ?? "");
   if (/expired|invalid|incorrect|not found/i.test(msg)) return "That code didn't work. Check the newest email from us, or send a new code.";
   if (/rate|too many/i.test(msg)) return "Too many tries. Wait a minute, then try again.";
-  if (/network|fetch/i.test(msg)) return "We couldn't reach Merry Match. Check your connection.";
+  if (/network|fetch/i.test(msg)) return "We couldn't reach Sealed Santa. Check your connection.";
   return "That didn't work. Please try again.";
+}
+
+const GOOGLE_CLIENT_NAME = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT || "google-web";
+
+function GoogleMark() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4.5 w-4.5 shrink-0" aria-hidden>
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.88-3.02c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.12A12 12 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.27a7.2 7.2 0 0 1 0-4.54V6.61H1.28a12 12 0 0 0 0 10.78l4-3.12Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.78c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.12C6.23 6.89 8.88 4.78 12 4.78Z"
+      />
+    </svg>
+  );
 }
 
 export function AuthFlow({
   lockedEmail,
   defaultEmail,
   heading = "Sign in",
-  sub = "We'll email you a 6-digit code. No password to remember.",
+  sub = "One tap with Google, or we'll email you a 6-digit code. No password to remember.",
 }: {
   lockedEmail?: string | null;
   defaultEmail?: string;
@@ -30,9 +55,25 @@ export function AuthFlow({
   const [step, setStep] = useState<"email" | "code">("email");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState("");
   const [resent, setResent] = useState(0);
   const codeRef = useRef<HTMLInputElement>(null);
+
+  const signInWithGoogle = () => {
+    setError("");
+    setGoogleBusy(true);
+    try {
+      const url = db.auth.createAuthorizationURL({
+        clientName: GOOGLE_CLIENT_NAME,
+        redirectURL: window.location.href,
+      });
+      window.location.href = url;
+    } catch (err) {
+      setError(friendly(err));
+      setGoogleBusy(false);
+    }
+  };
 
   useEffect(() => {
     if (step === "code") setTimeout(() => codeRef.current?.focus(), 120);
@@ -85,13 +126,29 @@ export function AuthFlow({
           >
             <h1 className="font-display text-[26px] font-semibold text-pine">{heading}</h1>
             <p className="mt-1 text-[14px] text-muted">{sub}</p>
-            <Field label="Email" className="mt-5">
+
+            <button
+              type="button"
+              disabled={busy || googleBusy}
+              onClick={signInWithGoogle}
+              className="mt-5 flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--line-2)] bg-white px-4 py-3 text-[14.5px] font-semibold text-ink shadow-xs transition hover:-translate-y-0.5 hover:border-pine/30 hover:bg-[#fffdf9] hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+            >
+              <GoogleMark />
+              <span>{googleBusy ? "Connecting to Google..." : "Continue with Google"}</span>
+            </button>
+
+            <div className="my-4 flex items-center gap-3 text-[12px] font-medium text-muted">
+              <div className="h-px flex-1 bg-[var(--line)]" />
+              <span>or use email code</span>
+              <div className="h-px flex-1 bg-[var(--line)]" />
+            </div>
+
+            <Field label="Email">
               <input
                 className="input"
                 type="email"
                 inputMode="email"
                 autoComplete="email"
-                autoFocus={!lockedEmail}
                 value={email}
                 readOnly={!!lockedEmail}
                 onChange={(e) => setEmail(e.target.value)}
@@ -99,7 +156,7 @@ export function AuthFlow({
               />
             </Field>
             {error ? <p className="mt-2 text-[13px] font-medium text-coral-2">{error}</p> : null}
-            <Button type="submit" size="lg" className="mt-5 w-full" loading={busy} icon={<Mail className="h-4 w-4" />}>
+            <Button type="submit" size="lg" variant="secondary" className="mt-4 w-full" loading={busy} disabled={googleBusy} icon={<Mail className="h-4 w-4" />}>
               Email me a code
             </Button>
           </motion.form>
