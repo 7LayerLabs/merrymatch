@@ -8,11 +8,40 @@ import { isEmail } from "@/lib/format";
 import { Button, Field } from "./ui";
 
 function friendly(e: unknown): string {
-  const msg = String((e as { body?: { message?: string }; message?: string })?.body?.message ?? (e as Error)?.message ?? "");
-  if (/expired|invalid|incorrect|not found/i.test(msg)) return "That code didn't work. Check the newest email from us, or send a new code.";
+  const body = (e as { body?: { message?: string; hint?: { errors?: Array<{ message?: string }> } }; message?: string })?.body;
+  const msg = String(body?.message ?? body?.hint?.errors?.[0]?.message ?? (e as Error)?.message ?? "");
+  if (/expired|invalid|incorrect|not found|record-not-found/i.test(msg)) {
+    return "That code didn't match or expired. Make sure you're entering the newest 6-digit email code for this exact email, or tap Send a new code.";
+  }
   if (/rate|too many/i.test(msg)) return "Too many tries. Wait a minute, then try again.";
   if (/network|fetch/i.test(msg)) return "We couldn't reach Sealed Santa. Check your connection.";
-  return "That didn't work. Please try again.";
+  return msg || "That didn't work. Please try again.";
+}
+
+const PENDING_KEY = "ss_pending_code_v1";
+
+function readPending(lockedEmail?: string | null): string | null {
+  if (typeof window === "undefined") return null;
+  try {
+    const raw = window.sessionStorage.getItem(PENDING_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as { email?: string; at?: number };
+    if (!parsed.email || !parsed.at || Date.now() - parsed.at > 15 * 60 * 1000) return null;
+    if (lockedEmail && parsed.email.toLowerCase() !== lockedEmail.toLowerCase()) return null;
+    return parsed.email;
+  } catch {
+    return null;
+  }
+}
+
+function savePending(email: string | null) {
+  if (typeof window === "undefined") return;
+  try {
+    if (!email) window.sessionStorage.removeItem(PENDING_KEY);
+    else window.sessionStorage.setItem(PENDING_KEY, JSON.stringify({ email, at: Date.now() }));
+  } catch {
+    /* ignore private mode storage limits */
+  }
 }
 
 const GOOGLE_CLIENT_NAME = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT || "google-web";
@@ -59,6 +88,18 @@ export function AuthFlow({
   const [error, setError] = useState("");
   const [resent, setResent] = useState(0);
   const codeRef = useRef<HTMLInputElement>(null);
+  const verifyingRef = useRef(false);
+
+  // Restore pending code screen if iPhone/Safari reloaded the tab while checking Mail
+  useEffect(() => {
+    const pending = readPending(lockedEmail);
+    if (!pending) return;
+    const t = window.setTimeout(() => {
+      setEmail(pending);
+      setStep("code");
+    }, 0);
+    return () => clearTimeout(t);
+  }, [lockedEmail]);
 
   const signInWithGoogle = () => {
     setError("");
@@ -80,6 +121,7 @@ export function AuthFlow({
   }, [step]);
 
   const send = async () => {
+    if (busy) return;
     const e = email.trim().toLowerCase();
     if (!isEmail(e)) return setError("Enter your email address.");
     setBusy(true);
@@ -87,6 +129,8 @@ export function AuthFlow({
     try {
       await db.auth.sendMagicCode({ email: e });
       setEmail(e);
+      setCode("");
+      savePending(e);
       setStep("code");
     } catch (err) {
       setError(friendly(err));
@@ -96,17 +140,23 @@ export function AuthFlow({
   };
 
   const verify = async (value = code) => {
+    if (verifyingRef.current) return;
     const c = value.replace(/\D/g, "");
     if (c.length !== 6) return setError("Enter the 6-digit code from your email.");
+    const e = email.trim().toLowerCase();
+    if (!isEmail(e)) return setError("Enter your email address first.");
+    verifyingRef.current = true;
     setBusy(true);
     setError("");
     try {
-      await db.auth.signInWithMagicCode({ email, code: c });
+      await db.auth.signInWithMagicCode({ email: e, code: c });
+      savePending(null);
       // useAuth picks it up from here.
     } catch (err) {
       setError(friendly(err));
       setCode("");
       setBusy(false);
+      verifyingRef.current = false;
     }
   };
 
@@ -159,6 +209,21 @@ export function AuthFlow({
             <Button type="submit" size="lg" variant="secondary" className="mt-4 w-full" loading={busy} disabled={googleBusy} icon={<Mail className="h-4 w-4" />}>
               Email me a code
             </Button>
+            {isEmail(email.trim()) ? (
+              <button
+                type="button"
+                onClick={() => {
+                  const e = email.trim().toLowerCase();
+                  setEmail(e);
+                  setError("");
+                  savePending(e);
+                  setStep("code");
+                }}
+                className="mt-3 w-full text-center text-[12.5px] font-semibold text-muted hover:text-pine"
+              >
+                Already have a 6-digit code? Enter it here
+              </button>
+            ) : null}
           </motion.form>
         ) : (
           <motion.form
@@ -171,7 +236,15 @@ export function AuthFlow({
               verify();
             }}
           >
-            <button type="button" onClick={() => setStep("email")} className="mb-3 inline-flex items-center gap-1 text-[13px] font-semibold text-muted hover:text-pine">
+            <button
+              type="button"
+              onClick={() => {
+                savePending(null);
+                setError("");
+                setStep("email");
+              }}
+              className="mb-3 inline-flex items-center gap-1 text-[13px] font-semibold text-muted hover:text-pine"
+            >
               <ArrowLeft className="h-3.5 w-3.5" /> {lockedEmail ? "Back" : "Use a different email"}
             </button>
             <h1 className="font-display text-[26px] font-semibold text-pine">Check your email</h1>
@@ -202,10 +275,14 @@ export function AuthFlow({
               type="button"
               disabled={busy}
               onClick={async () => {
+                if (busy) return;
+                const e = email.trim().toLowerCase();
                 setBusy(true);
                 setError("");
                 try {
-                  await db.auth.sendMagicCode({ email });
+                  await db.auth.sendMagicCode({ email: e });
+                  savePending(e);
+                  setCode("");
                   setResent((n) => n + 1);
                 } catch (err) {
                   setError(friendly(err));
