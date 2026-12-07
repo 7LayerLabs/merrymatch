@@ -425,9 +425,9 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
 
   useEffect(() => {
     if (!menu) return;
-    const close = (e: MouseEvent) => !menuRef.current?.contains(e.target as Node) && setMenu(false);
-    document.addEventListener("mousedown", close);
-    return () => document.removeEventListener("mousedown", close);
+    const close = (e: PointerEvent) => !menuRef.current?.contains(e.target as Node) && setMenu(false);
+    document.addEventListener("pointerdown", close);
+    return () => document.removeEventListener("pointerdown", close);
   }, [menu]);
 
   const invite = async () => {
@@ -446,61 +446,72 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
   };
 
   return (
-    <div className="flex flex-wrap items-center gap-x-3 gap-y-2 rounded-xl px-2 py-2.5 hover:bg-pine/[0.03] sm:flex-nowrap">
-      <Avatar name={p.name} avatar={p.avatar} size={34} />
-      <div className="min-w-[140px] flex-1">
-        <div className="flex flex-wrap items-center gap-1.5 text-[14.5px] font-semibold">
-          {p.name}
-          {p.role === "organizer" ? <Pill tone="gold">Organizer</Pill> : null}
-          {p.managedByMemberId && !p.wishlistOnly ? (
-            <Pill tone="gold">No email · In draw</Pill>
-          ) : p.managedByMemberId ? (
-            <Pill tone="teal">Kid list</Pill>
-          ) : p.wishlistOnly && !m.isWishlistOnlyMode ? (
-            <Pill tone="teal">Lists only</Pill>
-          ) : null}
-          {isMe ? <span className="text-[12px] font-normal text-muted">(you)</span> : null}
-        </div>
-        <div className="truncate text-[12.5px] text-muted">
-          {p.managedByMemberId && !p.wishlistOnly ? (
-            <>No email needed · In draw · {giftCount} {giftCount === 1 ? "idea" : "ideas"}</>
-          ) : p.managedByMemberId ? (
-            <>Managed kid wishlist · {giftCount} {giftCount === 1 ? "idea" : "ideas"}</>
-          ) : p.joinedAt ? (
-            <>
-              <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-[#3f8a5a] align-middle" />
-              <span className="font-semibold text-pine-2">Joined</span>
-              {p.wishlistOnly && !m.isWishlistOnlyMode ? " · Skips draw" : ""}
-              {` · ${giftCount} ${giftCount === 1 ? "idea" : "ideas"}`}
-            </>
-          ) : (
-            <>
-              <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-gold-2 align-middle" />
-              No email yet{p.wishlistOnly && !m.isWishlistOnlyMode ? " · Skips Secret Santa" : " · Still in draw"}
-            </>
-          )}
+    <div className="flex flex-col gap-2 border-b border-[var(--line)]/60 px-2 py-2.5 last:border-b-0 hover:bg-pine/[0.03] sm:flex-row sm:items-center sm:gap-3 sm:rounded-xl sm:border-b-0">
+      <div className="flex min-w-0 flex-1 items-center gap-3">
+        <Avatar name={p.name} avatar={p.avatar} size={34} />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-center gap-1.5 text-[14.5px] font-semibold">
+            {p.name}
+            {p.role === "organizer" ? <Pill tone="gold">Organizer</Pill> : null}
+            {p.managedByMemberId && !p.wishlistOnly ? (
+              <Pill tone="gold">No email · In draw</Pill>
+            ) : p.managedByMemberId ? (
+              <Pill tone="teal">Kid list</Pill>
+            ) : p.wishlistOnly && !m.isWishlistOnlyMode ? (
+              <Pill tone="teal">Lists only</Pill>
+            ) : null}
+            {isMe ? <span className="text-[12px] font-normal text-muted">(you)</span> : null}
+          </div>
+          <div className="truncate text-[12.5px] text-muted">
+            {p.managedByMemberId && !p.wishlistOnly ? (
+              <>No email needed · In draw · {giftCount} {giftCount === 1 ? "idea" : "ideas"}</>
+            ) : p.managedByMemberId ? (
+              <>Managed kid wishlist · {giftCount} {giftCount === 1 ? "idea" : "ideas"}</>
+            ) : p.joinedAt ? (
+              <>
+                <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-[#3f8a5a] align-middle" />
+                <span className="font-semibold text-pine-2">Joined</span>
+                {p.wishlistOnly && !m.isWishlistOnlyMode ? " · Skips draw" : ""}
+                {` · ${giftCount} ${giftCount === 1 ? "idea" : "ideas"}`}
+              </>
+            ) : (
+              <>
+                <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-gold-2 align-middle" />
+                No email yet{p.wishlistOnly && !m.isWishlistOnlyMode ? " · Skips Secret Santa" : " · Still in draw"}
+              </>
+            )}
+          </div>
         </div>
       </div>
-      {canPassPhoneReveal ? (
-        <Button size="sm" variant="gold" onClick={() => setRevealOpen(true)} icon={<Mail className="h-3.5 w-3.5" />}>
-          Reveal for {firstName(p.name)}
-        </Button>
-      ) : !p.joinedAt && !p.managedByMemberId ? (
-        <Button size="sm" variant="secondary" loading={busy} onClick={invite} icon={<Copy className="h-3.5 w-3.5" />}>
-          Copy invite
-        </Button>
-      ) : null}
+
       {!isMe ? (
-        <div className="relative" ref={menuRef}>
-          <button className="rounded-lg p-1.5 text-muted hover:bg-pine/5 hover:text-pine" onClick={() => setMenu((x) => !x)} aria-label={`More for ${p.name}`}>
-            <MoreHorizontal className="h-4.5 w-4.5" />
-          </button>
-          {menu ? (
-            <motion.div
-              initial={{ opacity: 0, y: -4, scale: 0.98 }}
-              animate={{ opacity: 1, y: 0, scale: 1 }}
-              className="absolute right-0 top-9 z-20 w-60 overflow-hidden rounded-xl border border-[var(--line)] bg-card py-1 shadow-[var(--shadow-lg)]"
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-1.5">
+          {!p.joinedAt && !p.managedByMemberId ? (
+            <Button size="sm" variant="secondary" loading={busy} onClick={invite} icon={<Copy className="h-3.5 w-3.5" />}>
+              Copy invite
+            </Button>
+          ) : null}
+          {canPassPhoneReveal ? (
+            <Button size="sm" variant="gold" onClick={() => setRevealOpen(true)} icon={<Mail className="h-3.5 w-3.5" />}>
+              Reveal
+            </Button>
+          ) : null}
+          <div className={`relative shrink-0 ${menu ? "z-30" : ""}`} ref={menuRef}>
+            <button
+              type="button"
+              className="flex h-8 w-8 items-center justify-center rounded-xl border border-[var(--line-2)] bg-white text-pine shadow-xs transition hover:bg-pine/[0.06]"
+              onClick={() => setMenu((x) => !x)}
+              aria-label={`More options for ${p.name}`}
+              aria-expanded={menu}
             >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+            {menu ? (
+              <motion.div
+                initial={{ opacity: 0, y: -4, scale: 0.98 }}
+                animate={{ opacity: 1, y: 0, scale: 1 }}
+                className="absolute right-0 top-10 z-30 w-60 overflow-hidden rounded-xl border border-[var(--line)] bg-card py-1 shadow-[var(--shadow-lg)]"
+              >
               {p.email ? (
                 <div className="border-b border-[var(--line)] px-3 pb-2 pt-1.5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Email</div>
@@ -556,17 +567,18 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
                 </MenuItem>
               ) : (
                 <MenuItem icon={<Send className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), invite())}>
-                  New invite link
+                  Copy sign-in link
                 </MenuItem>
               )}
               <MenuItem danger icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), setConfirm("remove"))}>
                 Remove from {m.ex.year}
               </MenuItem>
-            </motion.div>
-          ) : null}
+              </motion.div>
+            ) : null}
+          </div>
         </div>
       ) : (
-        <span className="w-8" />
+        <span className="hidden w-8 sm:block" />
       )}
 
       <InviteModal link={link} name={p.name} onClose={() => setLink(null)} />
