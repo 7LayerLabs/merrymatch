@@ -7,7 +7,10 @@ const rules = {
   $default: { allow: { $default: "false" } },
   attrs: { allow: { $default: "false" } },
   $users: {
-    allow: { view: "auth.id == data.id", ...NO_WRITES },
+    // First-time sign-in (email code or Google) makes Instant create the $users row, and Instant 1.x
+    // checks that write against this rule. "false" made new people see "Permission denied: not perms-pass?".
+    // A user can only create their own row (row id is the auth id); update and delete stay blocked.
+    allow: { view: "auth.id == data.id", create: "auth.id == data.id", update: "false", delete: "false" },
   },
   groups: {
     allow: { view: "auth.id in data.ref('members.user.id')", ...NO_WRITES },
