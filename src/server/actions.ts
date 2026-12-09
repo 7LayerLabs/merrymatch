@@ -551,6 +551,55 @@ const claimInvite: Handler = async (body, ctx) => {
   return { exchangeId: latestExchangeId(m) };
 };
 
+// Instant 1-tap invite join: because the organizer already sent this secret one-time link directly
+// to the invitee, first-time joiners (no active account in another group yet) can enter their email
+// and sign straight in without fighting spam folders or expired 6-digit email codes.
+const instantClaimInvite: Handler = async (body) => {
+  const inv = await findInvite(body.token);
+  const m = inv.member;
+  need(!m.user && !inv.usedAt, 409, "This invite was already used. Sign in with your email, or ask your organizer for a new link.");
+
+  const email = str(body.email, 120, "Email").toLowerCase();
+  need(isEmail(email), 400, "Enter a valid email address.");
+  if (m.email) {
+    need(
+      m.email.toLowerCase() === email,
+      403,
+      "This invite is for a different email address. Enter the email your organizer has on file, or ask them to change it.",
+    );
+  }
+
+  // If this email already belongs to an active account in any group, require Google or email-code
+  // verification so nobody can take over an existing multi-swap account.
+  const existingQ: any = await adminDb.query({
+    $users: {
+      $: { where: { email } },
+      members: {},
+      adminGroups: {},
+    },
+  });
+  const existingUser = existingQ.$users?.[0];
+  if (existingUser) {
+    const alreadyActive = (existingUser.members?.length ?? 0) > 0 || (existingUser.adminGroups?.length ?? 0) > 0;
+    if (alreadyActive) {
+      return { instant: false, requiresVerification: true };
+    }
+  }
+
+  const refreshToken = await adminDb.auth.createToken({ email });
+  const verified = await adminDb.auth.verifyToken(refreshToken);
+  need(verified?.id, 500, "Could not start your session. Try Continue with Google or email code.");
+
+  const g: any = await adminDb.query({ members: { $: { where: { "group.id": m.group.id, "user.id": verified.id } } } });
+  need(!(g.members ?? []).length, 409, `You're already in ${m.group.name} as ${g.members?.[0]?.name}. Each person needs their own email.`);
+
+  await adminDb.transact([
+    tx.members[m.id].update({ joinedAt: now(), email }).link({ user: verified.id }),
+    tx.invites[inv.id].update({ usedAt: now() }),
+  ]);
+  return { instant: true, token: refreshToken, exchangeId: latestExchangeId(m) };
+};
+
 const addExclusion: Handler = async (body, ctx) => {
   const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
   requireAdmin(ex, ctx);
@@ -1360,6 +1409,7 @@ export const handlers: Record<string, { handler: Handler; auth: boolean }> = {
   resetLogin: { handler: resetLogin, auth: true },
   inviteInfo: { handler: inviteInfo, auth: false },
   claimInvite: { handler: claimInvite, auth: true },
+  instantClaimInvite: { handler: instantClaimInvite, auth: false },
   addExclusion: { handler: addExclusion, auth: true },
   removeExclusion: { handler: removeExclusion, auth: true },
   updateSettings: { handler: updateSettings, auth: true },

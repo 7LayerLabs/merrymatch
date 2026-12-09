@@ -84,8 +84,10 @@ export function AuthFlow({
   const [step, setStep] = useState<"email" | "code">("email");
   const [code, setCode] = useState("");
   const [busy, setBusy] = useState(false);
+  const [resending, setResending] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
   const [error, setError] = useState("");
+  const [sentNote, setSentNote] = useState("");
   const [resent, setResent] = useState(0);
   const codeRef = useRef<HTMLInputElement>(null);
   const verifyingRef = useRef(false);
@@ -121,11 +123,13 @@ export function AuthFlow({
   }, [step]);
 
   const send = async () => {
-    if (busy) return;
+    if (busy || resending) return;
     const e = email.trim().toLowerCase();
     if (!isEmail(e)) return setError("Enter your email address.");
+    verifyingRef.current = false;
     setBusy(true);
     setError("");
+    setSentNote("");
     try {
       await db.auth.sendMagicCode({ email: e });
       setEmail(e);
@@ -139,8 +143,33 @@ export function AuthFlow({
     }
   };
 
+  const resend = async () => {
+    if (busy || resending) return;
+    const e = email.trim().toLowerCase();
+    if (!isEmail(e)) {
+      setError("Go back and enter your email address first.");
+      return;
+    }
+    verifyingRef.current = false;
+    setResending(true);
+    setError("");
+    setSentNote("");
+    try {
+      await db.auth.sendMagicCode({ email: e });
+      savePending(e);
+      setCode("");
+      setResent((n) => n + 1);
+      setSentNote(`Fresh 6-digit code sent to ${e}. Use this newest email (check Spam/Junk if it takes a minute).`);
+      setTimeout(() => codeRef.current?.focus(), 100);
+    } catch (err) {
+      setError(friendly(err));
+    } finally {
+      setResending(false);
+    }
+  };
+
   const verify = async (value = code) => {
-    if (verifyingRef.current) return;
+    if (verifyingRef.current || resending) return;
     const c = value.replace(/\D/g, "");
     if (c.length !== 6) return setError("Enter the 6-digit code from your email.");
     const e = email.trim().toLowerCase();
@@ -148,6 +177,7 @@ export function AuthFlow({
     verifyingRef.current = true;
     setBusy(true);
     setError("");
+    setSentNote("");
     try {
       await db.auth.signInWithMagicCode({ email: e, code: c });
       savePending(null);
@@ -268,31 +298,32 @@ export function AuthFlow({
               />
             </Field>
             {error ? <p className="mt-2 text-[13px] font-medium text-coral-2">{error}</p> : null}
-            <Button type="submit" size="lg" className="mt-5 w-full" loading={busy}>
+            {sentNote ? (
+              <p className="mt-2 rounded-xl bg-teal/20 px-3 py-2 text-[13px] font-medium text-pine ring-1 ring-teal/40">{sentNote}</p>
+            ) : null}
+            <Button type="submit" size="lg" className="mt-5 w-full" loading={busy} disabled={resending || googleBusy}>
               Sign in
+            </Button>
+            <Button
+              type="button"
+              size="md"
+              variant="secondary"
+              className="mt-3 w-full"
+              loading={resending}
+              disabled={busy || googleBusy}
+              icon={<Mail className="h-4 w-4" />}
+              onClick={resend}
+            >
+              {resent ? `Send another code (${resent} sent)` : "Send a new code"}
             </Button>
             <button
               type="button"
-              disabled={busy}
-              onClick={async () => {
-                if (busy) return;
-                const e = email.trim().toLowerCase();
-                setBusy(true);
-                setError("");
-                try {
-                  await db.auth.sendMagicCode({ email: e });
-                  savePending(e);
-                  setCode("");
-                  setResent((n) => n + 1);
-                } catch (err) {
-                  setError(friendly(err));
-                } finally {
-                  setBusy(false);
-                }
-              }}
-              className="mt-3 w-full text-center text-[13px] font-semibold text-muted hover:text-pine"
+              disabled={busy || resending || googleBusy}
+              onClick={signInWithGoogle}
+              className="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--line)] bg-white px-4 py-2.5 text-[13.5px] font-semibold text-ink transition hover:border-pine/30 hover:bg-[#fffdf9] disabled:opacity-60"
             >
-              {resent ? "New code sent. Send another" : "Send a new code"}
+              <GoogleMark />
+              <span>{googleBusy ? "Connecting to Google..." : "Or continue with Google instead"}</span>
             </button>
           </motion.form>
         )}

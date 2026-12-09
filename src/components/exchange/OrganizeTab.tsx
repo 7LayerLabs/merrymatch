@@ -245,7 +245,7 @@ function SectionTitle({ icon, title, right }: { icon: React.ReactNode; title: st
 /* ---------------- People ---------------- */
 
 function inviteMessage(name: string, group: string, year: number, url: string) {
-  return `Hi ${firstName(name)}! You're in the ${group} Secret Santa for Christmas ${year}. Tap this link to join and add your wishlist:\n\n${url}\n\nThis link is just for you and works one time.`;
+  return `Hi ${firstName(name)}! You're in the ${group} Secret Santa for Christmas ${year}. Tap this link, enter your email, and open your envelope right away (no password or code needed):\n\n${url}\n\nThis link is just for you and works one time.`;
 }
 
 function PeopleCard({ m, go }: { m: Model; go?: (tab: string, person?: string) => void }) {

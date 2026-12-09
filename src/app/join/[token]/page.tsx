@@ -3,16 +3,42 @@
 import Link from "next/link";
 import { useParams, useRouter } from "next/navigation";
 import { motion } from "motion/react";
+import { Mail, Sparkles } from "lucide-react";
 import { Suspense, useEffect, useRef, useState } from "react";
 import { db } from "@/lib/db";
 import { api } from "@/lib/api";
-import { firstName } from "@/lib/format";
+import { firstName, isEmail } from "@/lib/format";
 import { AuthFlow } from "@/components/AuthFlow";
 import { GoldenExpressTicket } from "@/components/motion/NorthPoleScenes";
 import { AuthShell, Splash } from "@/components/Shells";
-import { Button } from "@/components/ui";
+import { Button, Field } from "@/components/ui";
 
 type Info = { name: string; groupName: string; year: number | null; email: string | null; used: boolean };
+
+const GOOGLE_CLIENT_NAME = process.env.NEXT_PUBLIC_GOOGLE_OAUTH_CLIENT || "google-web";
+
+function GoogleMark() {
+  return (
+    <svg viewBox="0 0 24 24" className="h-4.5 w-4.5 shrink-0" aria-hidden>
+      <path
+        fill="#4285F4"
+        d="M23.49 12.27c0-.79-.07-1.55-.2-2.27H12v4.51h6.47a5.53 5.53 0 0 1-2.4 3.63v3.02h3.88c2.27-2.09 3.54-5.17 3.54-8.89Z"
+      />
+      <path
+        fill="#34A853"
+        d="M12 24c3.24 0 5.95-1.07 7.94-2.91l-3.88-3.02c-1.07.72-2.45 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.95H1.28v3.12A12 12 0 0 0 12 24Z"
+      />
+      <path
+        fill="#FBBC05"
+        d="M5.28 14.27a7.2 7.2 0 0 1 0-4.54V6.61H1.28a12 12 0 0 0 0 10.78l4-3.12Z"
+      />
+      <path
+        fill="#EA4335"
+        d="M12 4.78c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0A12 12 0 0 0 1.28 6.61l4 3.12C6.23 6.89 8.88 4.78 12 4.78Z"
+      />
+    </svg>
+  );
+}
 
 export default function JoinPage() {
   return (
@@ -29,11 +55,19 @@ function JoinInner() {
   const [info, setInfo] = useState<Info | null>(null);
   const [error, setError] = useState("");
   const [claimError, setClaimError] = useState("");
+  const [email, setEmail] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [googleBusy, setGoogleBusy] = useState(false);
+  const [formError, setFormError] = useState("");
+  const [needsVerification, setNeedsVerification] = useState(false);
   const claiming = useRef(false);
 
   useEffect(() => {
     api<Info>("inviteInfo", { token })
-      .then(setInfo)
+      .then((data) => {
+        setInfo(data);
+        if (data.email) setEmail(data.email);
+      })
       .catch((e) => setError(e.message));
   }, [token]);
 
@@ -47,6 +81,61 @@ function JoinInner() {
         claiming.current = false;
       });
   }, [user, info, token, router]);
+
+  const handleInstantJoin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (joining) return;
+    const clean = (info?.email || email).trim().toLowerCase();
+    if (!isEmail(clean)) {
+      setFormError("Enter a valid email address.");
+      return;
+    }
+    setJoining(true);
+    setFormError("");
+    try {
+      const r = await api<{
+        instant: boolean;
+        requiresVerification?: boolean;
+        token?: string;
+        exchangeId?: string | null;
+      }>("instantClaimInvite", { token, email: clean });
+
+      if (r.instant && r.token) {
+        claiming.current = true;
+        await db.auth.signInWithToken(r.token);
+        router.replace(r.exchangeId ? `/x/${r.exchangeId}?welcome=1` : "/");
+        return;
+      }
+
+      if (r.requiresVerification) {
+        setEmail(clean);
+        setNeedsVerification(true);
+        setJoining(false);
+        return;
+      }
+
+      setFormError("Couldn't complete sign-in. Try Continue with Google below.");
+      setJoining(false);
+    } catch (err) {
+      setFormError((err as Error).message || "That didn't work. Please try again.");
+      setJoining(false);
+    }
+  };
+
+  const signInWithGoogle = () => {
+    setFormError("");
+    setGoogleBusy(true);
+    try {
+      const url = db.auth.createAuthorizationURL({
+        clientName: GOOGLE_CLIENT_NAME,
+        redirectURL: window.location.href,
+      });
+      window.location.href = url;
+    } catch (err) {
+      setFormError((err as Error).message || "Could not open Google sign-in.");
+      setGoogleBusy(false);
+    }
+  };
 
   if (error)
     return (
@@ -119,15 +208,74 @@ function JoinInner() {
           Hi {firstName(info.name)}! Join {info.groupName}
         </div>
       </motion.div>
-      <AuthFlow
-        lockedEmail={info.email}
-        heading="Confirm it's you"
-        sub={
-          info.email
-            ? "Sign in with Google or a 6-digit code using the email your organizer has on file."
-            : "One tap with Google, or enter your email for a quick 6-digit code. You'll use the same email on any device."
-        }
-      />
+
+      {needsVerification ? (
+        <AuthFlow
+          lockedEmail={info.email}
+          defaultEmail={email}
+          heading="Confirm your account"
+          sub="You already have a Sealed Santa account with this email — confirm with Google or a quick 6-digit code to join."
+        />
+      ) : (
+        <form onSubmit={handleInstantJoin}>
+          <h1 className="font-display text-[26px] font-semibold text-pine">You&apos;re invited!</h1>
+          <p className="mt-1 text-[14px] text-muted">
+            Enter your email to jump straight in — no password or email code needed.
+          </p>
+
+          <Field label="Your email" className="mt-5">
+            <input
+              className="input"
+              type="email"
+              inputMode="email"
+              autoComplete="email"
+              value={info.email ?? email}
+              readOnly={!!info.email}
+              onChange={(e) => setEmail(e.target.value)}
+              placeholder="you@example.com"
+              autoFocus
+            />
+          </Field>
+
+          {formError ? <p className="mt-2 text-[13px] font-medium text-coral-2">{formError}</p> : null}
+
+          <Button
+            type="submit"
+            size="lg"
+            variant="primary"
+            className="mt-4 w-full"
+            loading={joining}
+            disabled={googleBusy}
+            icon={<Sparkles className="h-4 w-4 text-gold" />}
+          >
+            Join &amp; open my envelope
+          </Button>
+
+          <div className="my-4 flex items-center gap-3 text-[12px] font-medium text-muted">
+            <div className="h-px flex-1 bg-[var(--line)]" />
+            <span>or sign in with Google</span>
+            <div className="h-px flex-1 bg-[var(--line)]" />
+          </div>
+
+          <button
+            type="button"
+            disabled={joining || googleBusy}
+            onClick={signInWithGoogle}
+            className="flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--line-2)] bg-white px-4 py-3 text-[14.5px] font-semibold text-ink shadow-xs transition hover:-translate-y-0.5 hover:border-pine/30 hover:bg-[#fffdf9] hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+          >
+            <GoogleMark />
+            <span>{googleBusy ? "Connecting to Google..." : "Continue with Google"}</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setNeedsVerification(true)}
+            className="mt-4 flex w-full items-center justify-center gap-1.5 text-[12.5px] font-semibold text-muted hover:text-pine"
+          >
+            <Mail className="h-3.5 w-3.5" /> Prefer a 6-digit email code instead?
+          </button>
+        </form>
+      )}
     </AuthShell>
   );
 }
