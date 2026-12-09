@@ -6,7 +6,7 @@ import { AnimatePresence, motion } from "motion/react";
 import { Check, ChevronDown, Gift, ListChecks, LockOpen, LogOut, Mail, Plus, Settings2, ShoppingBag, Sparkles, Users, X } from "lucide-react";
 import { Suspense, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { db } from "@/lib/db";
-import { firstName } from "@/lib/format";
+import { firstName, isSyntheticEmail } from "@/lib/format";
 import { Logo } from "@/components/art";
 import { Splash } from "@/components/Shells";
 import { AuthFlow } from "@/components/AuthFlow";
@@ -148,7 +148,10 @@ function App({ m, email }: { m: Model; email: string }) {
                 {banner === "welcome" ? (
                   <>
                     <span className="font-semibold text-pine">Welcome, {firstName(m.me.name)}!</span> Start your wishlist so your Secret Santa has
-                    ideas. Next time, sign in on any device with {email || "your email"}.
+                    ideas.{" "}
+                    {email && !isSyntheticEmail(email)
+                      ? `Next time, sign in on any device with ${email}.`
+                      : "You're signed in right on this device — ask your organizer anytime if you need a fresh secret code for another device."}
                   </>
                 ) : (
                   <>
@@ -378,7 +381,7 @@ function Header({ m, email, tab, tabs, go }: { m: Model; email: string; tab: Tab
             <div className="absolute right-0 top-11 z-40 w-60 overflow-hidden rounded-xl border border-[var(--line)] bg-card shadow-[var(--shadow-lg)]">
               <div className="border-b border-[var(--line)] px-3 py-2.5">
                 <div className="text-[14px] font-semibold">{m.me?.name}</div>
-                <div className="truncate text-[12px] text-muted">{email}</div>
+                <div className="truncate text-[12px] text-muted">{email && !isSyntheticEmail(email) ? email : "Signed in with secret code"}</div>
               </div>
               <Link href="/?all=1" onClick={() => setMenu(false)} className="block px-3 py-2 text-[13.5px] hover:bg-pine/[0.05]">
                 All my swaps ({m.mySwaps.length})

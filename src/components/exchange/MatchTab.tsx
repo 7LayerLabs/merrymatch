@@ -1,17 +1,17 @@
 "use client";
 
 import { motion } from "motion/react";
-import { ArrowRight, BellRing, Clock, Gift, MailQuestion, Send, Users } from "lucide-react";
+import { ArrowRight, BellRing, Clock, Gift, Mail, MailQuestion, Send, Smartphone, Users } from "lucide-react";
 import { useState } from "react";
 import { api } from "@/lib/api";
 import { firstName, formatMoney } from "@/lib/format";
 import { Snow, Starburst, WaitingEnvelopeScene } from "../art";
 import { PolarAuroraSky } from "../motion/NorthPoleScenes";
 import { EnvelopeReveal } from "../Envelope";
-import { Avatar, Button, CandyBar, Pill, useToast } from "../ui";
+import { Avatar, Button, CandyBar, Modal, Pill, useToast } from "../ui";
 import { Thumb } from "./gifts";
 import { PublicRulesCard } from "./RestrictionsManager";
-import type { Model } from "./useExchange";
+import type { Model, Person } from "./useExchange";
 
 export function MatchTab({
   m,
@@ -142,7 +142,135 @@ export function MatchTab({
       ) : (
         <WaitingCard m={m} joined={joined} total={drawEligible.length} />
       )}
+      {drawn ? <HouseholdEnvelopesCard m={m} go={go} /> : null}
       <RulesCard m={m} />
+    </div>
+  );
+}
+
+/** Lets a spouse/parent (e.g. Mom for John) hand their phone over to reveal a no-email family member's private envelope. */
+function HouseholdEnvelopesCard({ m, go }: { m: Model; go: (tab: string, person?: string) => void }) {
+  const [active, setActive] = useState<Person | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [match, setMatch] = useState<{ recipientId: string; recipientName: string; budgetCents: number | null } | null>(null);
+
+  const managedDrawPeople = m.me
+    ? m.people.filter((p) => !p.joinedAt && !p.wishlistOnly && p.managedByMemberId === m.me!.id)
+    : [];
+
+  if (!managedDrawPeople.length) return null;
+
+  const close = () => {
+    setActive(null);
+    setMatch(null);
+    setError("");
+    setLoading(false);
+  };
+
+  const reveal = async () => {
+    if (!active) return;
+    setLoading(true);
+    setError("");
+    try {
+      const r = await api<{ recipientId: string; recipientName: string; budgetCents: number | null }>("revealNoEmailMatch", {
+        exchangeId: m.ex.id,
+        memberId: active.id,
+      });
+      setMatch(r);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="card border-gold/45 bg-gold/10 p-5">
+      <div className="flex items-center gap-2">
+        <Smartphone className="h-4 w-4 text-coral-2" />
+        <div className="font-display text-[20px] font-bold text-pine">
+          {managedDrawPeople.length === 1 ? `${firstName(managedDrawPeople[0].name)}'s envelope (on your phone)` : "Household envelopes (on your phone)"}
+        </div>
+      </div>
+      <p className="mt-1 text-[13.5px] text-muted">
+        No email needed! Hand your phone over so they can privately open their own Secret Santa envelope, or manage their wishlist anytime under{" "}
+        <button type="button" onClick={() => go("list")} className="font-semibold text-pine underline underline-offset-2">
+          My List
+        </button>
+        .
+      </p>
+      <div className="mt-3.5 grid gap-2">
+        {managedDrawPeople.map((p) => (
+          <div key={p.id} className="flex flex-wrap items-center gap-3 rounded-xl bg-card px-3.5 py-2.5 ring-1 ring-[var(--line)]">
+            <Avatar name={p.name} avatar={p.avatar} size={34} />
+            <div className="min-w-0 flex-1">
+              <div className="text-[14.5px] font-semibold text-pine">{p.name}</div>
+              <div className="text-[12px] text-muted">Private pass-the-phone envelope</div>
+            </div>
+            <Button variant="gold" size="sm" onClick={() => setActive(p)} icon={<Mail className="h-3.5 w-3.5" />}>
+              Reveal for {firstName(p.name)}
+            </Button>
+          </div>
+        ))}
+      </div>
+
+      <Modal
+        open={!!active}
+        onClose={close}
+        title={active ? (match ? `${firstName(active.name)}'s Secret Santa envelope` : `Hand phone to ${firstName(active.name)}`) : ""}
+      >
+        {active && !match ? (
+          <div className="text-center">
+            <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-gold/25 text-pine">
+              <Smartphone className="h-7 w-7" />
+            </div>
+            <h3 className="mt-3 font-display text-[24px] font-bold text-pine">Hand the phone to {firstName(active.name)}</h3>
+            <p className="mt-1.5 text-[13.5px] leading-relaxed text-muted">
+              Make sure nobody else is peeking, then let <strong>{firstName(active.name)}</strong> tap below to open their private envelope.
+            </p>
+            {error ? <p className="mt-3 text-[13px] font-medium text-coral-2">{error}</p> : null}
+            <div className="mt-5 flex flex-col gap-2">
+              <Button variant="gold" size="lg" className="w-full" loading={loading} onClick={reveal} icon={<Mail className="h-4 w-4" />}>
+                I&apos;m {firstName(active.name)} — open my envelope
+              </Button>
+              <Button variant="ghost" onClick={close}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        ) : active && match ? (
+          <div className="grid gap-4">
+            <EnvelopeReveal
+              forName={firstName(active.name)}
+              name={match.recipientName}
+              subtitle={match.budgetCents != null ? `Spending limit ${formatMoney(match.budgetCents)}` : undefined}
+              autoOpen
+              hideReplay
+            >
+              <div className="flex flex-wrap justify-center gap-2">
+                <Button
+                  variant="gold"
+                  onClick={() => {
+                    const rid = match.recipientId;
+                    close();
+                    go("family", rid);
+                  }}
+                  icon={<Gift className="h-4 w-4" />}
+                >
+                  See {firstName(match.recipientName)}&apos;s wishlist
+                </Button>
+                <Button variant="glass" onClick={close}>
+                  Hide &amp; hand phone back
+                </Button>
+              </div>
+            </EnvelopeReveal>
+            <Button variant="secondary" className="w-full" onClick={close}>
+              Hide match &amp; hand phone back
+            </Button>
+          </div>
+        ) : null}
+      </Modal>
     </div>
   );
 }

@@ -65,6 +65,10 @@ export function isEmail(s: string) {
   return /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(s.trim());
 }
 
+export function isSyntheticEmail(s: string | null | undefined) {
+  return !!s && /@noemail\.sealedsanta\.com$/i.test(s.trim());
+}
+
 export function currentChristmasYear(now = new Date()) {
   // After Jan 15, people are planning for the coming Christmas.
   const y = now.getFullYear();

@@ -86,8 +86,8 @@ function JoinInner() {
     e.preventDefault();
     if (joining) return;
     const clean = (info?.email || email).trim().toLowerCase();
-    if (!isEmail(clean)) {
-      setFormError("Enter a valid email address.");
+    if (clean && !isEmail(clean)) {
+      setFormError("That email doesn't look right — fix it, or leave it blank if you don't use email.");
       return;
     }
     setJoining(true);
@@ -98,7 +98,7 @@ function JoinInner() {
         requiresVerification?: boolean;
         token?: string;
         exchangeId?: string | null;
-      }>("instantClaimInvite", { token, email: clean });
+      }>("instantClaimInvite", { token, email: clean || undefined });
 
       if (r.instant && r.token) {
         claiming.current = true;
@@ -220,10 +220,14 @@ function JoinInner() {
         <form onSubmit={handleInstantJoin}>
           <h1 className="font-display text-[26px] font-semibold text-pine">You&apos;re invited!</h1>
           <p className="mt-1 text-[14px] text-muted">
-            Enter your email to jump straight in — no password or email code needed.
+            Tap below to open your envelope right away — no password or email code needed.
           </p>
 
-          <Field label="Your email" className="mt-5">
+          <Field
+            label={info.email ? "Your email" : "Your email (optional)"}
+            hint={info.email ? undefined : "No email? Just leave this blank and tap Join below."}
+            className="mt-5"
+          >
             <input
               className="input"
               type="email"
@@ -232,7 +236,7 @@ function JoinInner() {
               value={info.email ?? email}
               readOnly={!!info.email}
               onChange={(e) => setEmail(e.target.value)}
-              placeholder="you@example.com"
+              placeholder="you@example.com (optional)"
               autoFocus
             />
           </Field>

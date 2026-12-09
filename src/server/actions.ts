@@ -88,6 +88,51 @@ function newToken() {
   return Buffer.from(b).toString("base64url");
 }
 
+const SECRET_WORDS = [
+  "SNOW",
+  "PINE",
+  "STAR",
+  "BELL",
+  "GIFT",
+  "TREE",
+  "SLED",
+  "NOEL",
+  "YULE",
+  "MINT",
+  "GOLD",
+  "HOLLY",
+  "FROST",
+  "COCOA",
+  "CIDER",
+  "CANDY",
+];
+
+function newSecretCode() {
+  const buf = new Uint32Array(2);
+  crypto.getRandomValues(buf);
+  const word = SECRET_WORDS[buf[0] % SECRET_WORDS.length];
+  const digits = 1000 + (buf[1] % 9000);
+  return `${word}-${digits}`;
+}
+
+function normalizeSecretCode(raw: unknown): string {
+  if (typeof raw !== "string") return "";
+  return raw.toUpperCase().replace(/[^A-Z0-9]/g, "");
+}
+
+const codeRateBuckets = new Map<string, number[]>();
+function checkCodeRateLimit(ip: string) {
+  const t = now();
+  const prev = (codeRateBuckets.get(ip) ?? []).filter((x) => t - x < 5 * 60 * 1000);
+  need(prev.length < 12, 429, "Too many code tries. Wait a couple minutes and try again.");
+  prev.push(t);
+  codeRateBuckets.set(ip, prev);
+}
+
+function syntheticEmailForMember(memberId: string) {
+  return `member-${memberId.replace(/[^a-z0-9]/gi, "").slice(0, 16).toLowerCase()}@noemail.sealedsanta.com`;
+}
+
 function requireUser(ctx: Ctx) {
   need(ctx.user, 401, "Please sign in again.");
   return ctx.user!;
@@ -391,7 +436,18 @@ const updateMember: Handler = async (body, ctx) => {
     need(ex.status !== "drawn", 400, "Names are already drawn — draw participation is locked.");
     patch.wishlistOnly = !!body.wishlistOnly;
   }
-  if (body.managed !== undefined) {
+  if (body.managedByMemberId !== undefined) {
+    need(!m.user, 400, "They already signed in with their own account.");
+    if (body.managedByMemberId === null || body.managedByMemberId === "") {
+      patch.managedByMemberId = null;
+    } else {
+      const mgrId = idOf(body.managedByMemberId, "manager");
+      need(mgrId !== mid, 400, "Someone can't manage themselves.");
+      const mgr = (ex.group.members ?? []).find((x: any) => x.id === mgrId);
+      need(mgr && mgr.user, 400, "Pick someone who has already signed in to manage this profile.");
+      patch.managedByMemberId = mgr.id;
+    }
+  } else if (body.managed !== undefined) {
     need(!m.user, 400, "They already signed in with their own email.");
     const adminMember = myGroupMember(ex.group, ctx.user!.id);
     patch.managedByMemberId = body.managed ? adminMember?.id ?? null : null;
@@ -470,15 +526,49 @@ const createInvite: Handler = async (body, ctx) => {
   const mid = idOf(body.memberId, "person");
   const m = (ex.group.members ?? []).find((x: any) => x.id === mid);
   need(m, 404, "That person isn't in this group.");
-  need(!m.user, 400, `${m.name} has already joined. They sign in with their email on any device.`);
+  need(!m.user, 400, `${m.name} has already joined. Use "Secret sign-in code" from their menu if they need a quick login code.`);
   const old: any = await adminDb.query({ invites: { $: { where: { "member.id": mid } } } });
   const token = newToken();
-  const hash = await sha256(token);
+  const code = newSecretCode();
+  const [urlHash, codeHash] = await Promise.all([sha256(token), sha256(`code:${normalizeSecretCode(code)}`)]);
   await adminDb.transact([
     ...(old.invites ?? []).map((i: any) => tx.invites[i.id].delete()),
-    tx.invites[id()].update({ hash, createdAt: now() }).link({ member: mid }),
+    tx.invites[id()].update({ hash: urlHash, createdAt: now() }).link({ member: mid }),
+    tx.invites[id()].update({ hash: codeHash, createdAt: now() }).link({ member: mid }),
   ]);
-  return { url: `${ctx.origin}/join/${token}`, name: m.name, groupName: ex.group.name, year: ex.year };
+  return {
+    url: `${ctx.origin}/join/${token}`,
+    code,
+    loginUrl: `${ctx.origin}/login?code=${encodeURIComponent(code)}`,
+    name: m.name,
+    groupName: ex.group.name,
+    year: ex.year,
+  };
+};
+
+// Organizer-issued 1-time secret sign-in code for someone who already joined (valid 24 hours).
+const createSignInCode: Handler = async (body, ctx) => {
+  const ex = await loadExchange(idOf(body.exchangeId, "exchange"));
+  const u = requireAdmin(ex, ctx);
+  const mid = idOf(body.memberId, "person");
+  const m = (ex.group.members ?? []).find((x: any) => x.id === mid);
+  need(m, 404, "That person isn't in this group.");
+  need(m.user, 400, `${m.name} hasn't joined yet — use Copy invite instead.`);
+  need(m.user.id !== u.id, 400, "You're already signed in as yourself.");
+  const old: any = await adminDb.query({ invites: { $: { where: { "member.id": mid } } } });
+  const code = newSecretCode();
+  const reloginHash = await sha256(`relogin:${normalizeSecretCode(code)}`);
+  await adminDb.transact([
+    ...(old.invites ?? []).map((i: any) => tx.invites[i.id].delete()),
+    tx.invites[id()].update({ hash: reloginHash, createdAt: now() }).link({ member: mid }),
+  ]);
+  return {
+    code,
+    url: `${ctx.origin}/login?code=${encodeURIComponent(code)}`,
+    name: m.name,
+    groupName: ex.group.name,
+    year: ex.year,
+  };
 };
 
 const resetLogin: Handler = async (body, ctx) => {
@@ -551,53 +641,97 @@ const claimInvite: Handler = async (body, ctx) => {
   return { exchangeId: latestExchangeId(m) };
 };
 
-// Instant 1-tap invite join: because the organizer already sent this secret one-time link directly
-// to the invitee, first-time joiners (no active account in another group yet) can enter their email
-// and sign straight in without fighting spam folders or expired 6-digit email codes.
-const instantClaimInvite: Handler = async (body) => {
-  const inv = await findInvite(body.token);
-  const m = inv.member;
-  need(!m.user && !inv.usedAt, 409, "This invite was already used. Sign in with your email, or ask your organizer for a new link.");
-
-  const email = str(body.email, 120, "Email").toLowerCase();
-  need(isEmail(email), 400, "Enter a valid email address.");
+async function finishInstantMemberClaim(m: any, emailInput: string) {
+  const rawEmail = emailInput.trim().toLowerCase();
+  if (rawEmail) need(isEmail(rawEmail), 400, "Enter a valid email address (or leave it blank if you don't use email).");
   if (m.email) {
     need(
-      m.email.toLowerCase() === email,
+      rawEmail && m.email.toLowerCase() === rawEmail,
       403,
       "This invite is for a different email address. Enter the email your organizer has on file, or ask them to change it.",
     );
   }
 
-  // If this email already belongs to an active account in any group, require Google or email-code
-  // verification so nobody can take over an existing multi-swap account.
-  const existingQ: any = await adminDb.query({
-    $users: {
-      $: { where: { email } },
-      members: {},
-      adminGroups: {},
-    },
-  });
-  const existingUser = existingQ.$users?.[0];
-  if (existingUser) {
-    const alreadyActive = (existingUser.members?.length ?? 0) > 0 || (existingUser.adminGroups?.length ?? 0) > 0;
-    if (alreadyActive) {
-      return { instant: false, requiresVerification: true };
+  const effectiveEmail = rawEmail || syntheticEmailForMember(m.id);
+
+  // If they entered a real email that already belongs to an active account in any group,
+  // require Google or email-code verification so nobody can take over an existing multi-swap account.
+  if (rawEmail) {
+    const existingQ: any = await adminDb.query({
+      $users: {
+        $: { where: { email: rawEmail } },
+        members: {},
+        adminGroups: {},
+      },
+    });
+    const existingUser = existingQ.$users?.[0];
+    if (existingUser) {
+      const alreadyActive = (existingUser.members?.length ?? 0) > 0 || (existingUser.adminGroups?.length ?? 0) > 0;
+      if (alreadyActive) {
+        return { instant: false as const, requiresVerification: true as const };
+      }
     }
   }
 
-  const refreshToken = await adminDb.auth.createToken({ email });
+  const refreshToken = await adminDb.auth.createToken({ email: effectiveEmail });
   const verified = await adminDb.auth.verifyToken(refreshToken);
-  need(verified?.id, 500, "Could not start your session. Try Continue with Google or email code.");
+  need(verified?.id, 500, "Could not start your session. Please try again.");
 
   const g: any = await adminDb.query({ members: { $: { where: { "group.id": m.group.id, "user.id": verified.id } } } });
-  need(!(g.members ?? []).length, 409, `You're already in ${m.group.name} as ${g.members?.[0]?.name}. Each person needs their own email.`);
+  need(!(g.members ?? []).length, 409, `You're already in ${m.group.name} as ${g.members?.[0]?.name}. Each person needs their own spot.`);
 
+  const allInv: any = await adminDb.query({ invites: { $: { where: { "member.id": m.id } } } });
+  const stamped = now();
   await adminDb.transact([
-    tx.members[m.id].update({ joinedAt: now(), email }).link({ user: verified.id }),
-    tx.invites[inv.id].update({ usedAt: now() }),
+    tx.members[m.id]
+      .update({ joinedAt: stamped, email: rawEmail || undefined, managedByMemberId: null as any })
+      .link({ user: verified.id }),
+    ...(allInv.invites ?? []).map((i: any) => tx.invites[i.id].update({ usedAt: stamped })),
   ]);
-  return { instant: true, token: refreshToken, exchangeId: latestExchangeId(m) };
+  return { instant: true as const, token: refreshToken, exchangeId: latestExchangeId(m) };
+}
+
+// Instant 1-tap invite join: because the organizer already sent this secret one-time link directly
+// to the invitee, first-time joiners can enter their email (or leave it blank if they have no email)
+// and sign straight in without fighting spam folders or expired 6-digit email codes.
+const instantClaimInvite: Handler = async (body) => {
+  const inv = await findInvite(body.token);
+  const m = inv.member;
+  need(!m.user && !inv.usedAt, 409, "This invite was already used. Sign in with your email or ask your organizer for a secret sign-in code.");
+  const email = body.email ? str(body.email, 120, "Email") : "";
+  return finishInstantMemberClaim(m, email);
+};
+
+// Sign in or join directly using a short organizer-issued Secret Code (e.g. "SNOW-4829").
+// Works for first-time joiners (with or without email!) AND 24-hour recovery codes for joined members.
+const claimSecretCode: Handler = async (body, ctx) => {
+  checkCodeRateLimit(ctx.ip || "local");
+  const norm = normalizeSecretCode(body.code);
+  need(norm.length >= 6 && norm.length <= 20, 400, "Enter the secret code your organizer texted you (like SNOW-4829).");
+
+  const [inviteHash, reloginHash] = await Promise.all([sha256(`code:${norm}`), sha256(`relogin:${norm}`)]);
+  const r: any = await adminDb.query({
+    invites: {
+      $: { where: { hash: { $in: [inviteHash, reloginHash] } } },
+      member: { user: {}, group: { exchanges: {} }, exchanges: {} },
+    },
+  });
+  const inv = r.invites?.[0];
+  need(inv && inv.member, 404, "That secret code isn't valid anymore. Ask your organizer for a fresh code.");
+  need(!inv.usedAt, 409, "That secret code was already used. Ask your organizer for a new code if you need to sign in again.");
+
+  const m = inv.member;
+  if (inv.hash === reloginHash) {
+    need(m.user?.id, 400, "That sign-in code is no longer valid. Ask your organizer for a fresh invite.");
+    need(now() - inv.createdAt < 24 * 60 * 60 * 1000, 410, "That sign-in code expired after 24 hours. Ask your organizer for a new one.");
+    const refreshToken = await adminDb.auth.createToken({ id: m.user.id });
+    await adminDb.transact(tx.invites[inv.id].update({ usedAt: now() }));
+    return { instant: true as const, token: refreshToken, exchangeId: latestExchangeId(m) };
+  }
+
+  need(!m.user, 409, `${m.name} already joined! Ask your organizer for a fresh secret sign-in code.`);
+  const email = body.email ? str(body.email, 120, "Email") : "";
+  return finishInstantMemberClaim(m, email);
 };
 
 const addExclusion: Handler = async (body, ctx) => {
@@ -1406,10 +1540,12 @@ export const handlers: Record<string, { handler: Handler; auth: boolean }> = {
   updateMember: { handler: updateMember, auth: true },
   removeMember: { handler: removeMember, auth: true },
   createInvite: { handler: createInvite, auth: true },
+  createSignInCode: { handler: createSignInCode, auth: true },
   resetLogin: { handler: resetLogin, auth: true },
   inviteInfo: { handler: inviteInfo, auth: false },
   claimInvite: { handler: claimInvite, auth: true },
   instantClaimInvite: { handler: instantClaimInvite, auth: false },
+  claimSecretCode: { handler: claimSecretCode, auth: false },
   addExclusion: { handler: addExclusion, auth: true },
   removeExclusion: { handler: removeExclusion, auth: true },
   updateSettings: { handler: updateSettings, auth: true },

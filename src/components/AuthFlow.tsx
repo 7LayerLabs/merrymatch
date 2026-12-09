@@ -1,8 +1,10 @@
 "use client";
 
 import { AnimatePresence, motion } from "motion/react";
-import { ArrowLeft, Mail } from "lucide-react";
+import { ArrowLeft, KeyRound, Mail, Sparkles } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
+import { api } from "@/lib/api";
 import { db } from "@/lib/db";
 import { isEmail } from "@/lib/format";
 import { Button, Field } from "./ui";
@@ -72,17 +74,21 @@ function GoogleMark() {
 export function AuthFlow({
   lockedEmail,
   defaultEmail,
+  initialSecretCode,
   heading = "Sign in",
-  sub = "One tap with Google, or we'll email you a 6-digit code. No password to remember.",
+  sub = "One tap with Google, an email code, or a secret code from your organizer.",
 }: {
   lockedEmail?: string | null;
   defaultEmail?: string;
+  initialSecretCode?: string;
   heading?: string;
   sub?: string;
 }) {
+  const router = useRouter();
   const [email, setEmail] = useState(lockedEmail ?? defaultEmail ?? "");
-  const [step, setStep] = useState<"email" | "code">("email");
+  const [step, setStep] = useState<"email" | "code" | "secret">(initialSecretCode ? "secret" : "email");
   const [code, setCode] = useState("");
+  const [secretCode, setSecretCode] = useState(initialSecretCode ?? "");
   const [busy, setBusy] = useState(false);
   const [resending, setResending] = useState(false);
   const [googleBusy, setGoogleBusy] = useState(false);
@@ -90,10 +96,12 @@ export function AuthFlow({
   const [sentNote, setSentNote] = useState("");
   const [resent, setResent] = useState(0);
   const codeRef = useRef<HTMLInputElement>(null);
+  const secretRef = useRef<HTMLInputElement>(null);
   const verifyingRef = useRef(false);
 
   // Restore pending code screen if iPhone/Safari reloaded the tab while checking Mail
   useEffect(() => {
+    if (initialSecretCode) return;
     const pending = readPending(lockedEmail);
     if (!pending) return;
     const t = window.setTimeout(() => {
@@ -101,7 +109,7 @@ export function AuthFlow({
       setStep("code");
     }, 0);
     return () => clearTimeout(t);
-  }, [lockedEmail]);
+  }, [lockedEmail, initialSecretCode]);
 
   const signInWithGoogle = () => {
     setError("");
@@ -120,6 +128,7 @@ export function AuthFlow({
 
   useEffect(() => {
     if (step === "code") setTimeout(() => codeRef.current?.focus(), 120);
+    if (step === "secret") setTimeout(() => secretRef.current?.focus(), 120);
   }, [step]);
 
   const send = async () => {
@@ -190,10 +199,77 @@ export function AuthFlow({
     }
   };
 
+  const submitSecretCode = async () => {
+    if (busy) return;
+    const trimmed = secretCode.trim();
+    if (!trimmed) return setError("Enter the secret code your organizer texted you (like SNOW-4829).");
+    setBusy(true);
+    setError("");
+    try {
+      const r = await api<{ instant: boolean; token?: string; exchangeId?: string | null }>("claimSecretCode", {
+        code: trimmed,
+      });
+      if (r.instant && r.token) {
+        savePending(null);
+        await db.auth.signInWithToken(r.token);
+        router.replace(r.exchangeId ? `/x/${r.exchangeId}` : "/");
+        return;
+      }
+      setError("That secret code didn't work. Ask your organizer for a fresh code.");
+      setBusy(false);
+    } catch (err) {
+      setError((err as Error).message || "That secret code didn't work.");
+      setBusy(false);
+    }
+  };
+
   return (
     <div>
       <AnimatePresence mode="wait">
-        {step === "email" ? (
+        {step === "secret" ? (
+          <motion.form
+            key="secret"
+            initial={{ opacity: 0, x: 12 }}
+            animate={{ opacity: 1, x: 0 }}
+            exit={{ opacity: 0, x: 12 }}
+            onSubmit={(e) => {
+              e.preventDefault();
+              void submitSecretCode();
+            }}
+          >
+            <button
+              type="button"
+              onClick={() => {
+                setError("");
+                setStep("email");
+              }}
+              className="mb-3 inline-flex items-center gap-1 text-[13px] font-semibold text-muted hover:text-pine"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" /> Back to email &amp; Google
+            </button>
+            <h1 className="font-display text-[26px] font-semibold text-pine">Enter your secret code</h1>
+            <p className="mt-1 text-[14px] text-muted">
+              Type the secret code your organizer texted you — no email address or password needed.
+            </p>
+            <Field label="Secret code" className="mt-5">
+              <input
+                ref={secretRef}
+                className="input text-center font-display text-[24px] font-bold uppercase tracking-[0.2em]"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                maxLength={24}
+                value={secretCode}
+                onChange={(e) => setSecretCode(e.target.value.toUpperCase())}
+                placeholder="SNOW-4829"
+              />
+            </Field>
+            {error ? <p className="mt-2 text-[13px] font-medium text-coral-2">{error}</p> : null}
+            <Button type="submit" size="lg" className="mt-5 w-full" loading={busy} icon={<Sparkles className="h-4 w-4 text-gold" />}>
+              Sign in &amp; open my envelope
+            </Button>
+          </motion.form>
+        ) : step === "email" ? (
           <motion.form
             key="email"
             initial={{ opacity: 0, x: -12 }}
@@ -201,17 +277,32 @@ export function AuthFlow({
             exit={{ opacity: 0, x: -12 }}
             onSubmit={(e) => {
               e.preventDefault();
-              send();
+              void send();
             }}
           >
             <h1 className="font-display text-[26px] font-semibold text-pine">{heading}</h1>
             <p className="mt-1 text-[14px] text-muted">{sub}</p>
 
+            {!lockedEmail ? (
+              <button
+                type="button"
+                disabled={busy || googleBusy}
+                onClick={() => {
+                  setError("");
+                  setStep("secret");
+                }}
+                className="mt-5 flex w-full items-center justify-center gap-2 rounded-2xl border border-gold/60 bg-gold/20 px-4 py-3 text-[14.5px] font-semibold text-pine shadow-xs transition hover:-translate-y-0.5 hover:bg-gold/30 disabled:opacity-60"
+              >
+                <KeyRound className="h-4 w-4 text-coral-2" />
+                <span>Sign in with a secret code (no email needed)</span>
+              </button>
+            ) : null}
+
             <button
               type="button"
               disabled={busy || googleBusy}
               onClick={signInWithGoogle}
-              className="mt-5 flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--line-2)] bg-white px-4 py-3 text-[14.5px] font-semibold text-ink shadow-xs transition hover:-translate-y-0.5 hover:border-pine/30 hover:bg-[#fffdf9] hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
+              className="mt-3 flex w-full items-center justify-center gap-2.5 rounded-2xl border border-[var(--line-2)] bg-white px-4 py-3 text-[14.5px] font-semibold text-ink shadow-xs transition hover:-translate-y-0.5 hover:border-pine/30 hover:bg-[#fffdf9] hover:shadow-sm disabled:cursor-not-allowed disabled:opacity-60"
             >
               <GoogleMark />
               <span>{googleBusy ? "Connecting to Google..." : "Continue with Google"}</span>
@@ -263,7 +354,7 @@ export function AuthFlow({
             exit={{ opacity: 0, x: 12 }}
             onSubmit={(e) => {
               e.preventDefault();
-              verify();
+              void verify();
             }}
           >
             <button
@@ -271,6 +362,7 @@ export function AuthFlow({
               onClick={() => {
                 savePending(null);
                 setError("");
+                setSentNote("");
                 setStep("email");
               }}
               className="mb-3 inline-flex items-center gap-1 text-[13px] font-semibold text-muted hover:text-pine"
@@ -292,7 +384,7 @@ export function AuthFlow({
                 onChange={(e) => {
                   const v = e.target.value.replace(/\D/g, "").slice(0, 6);
                   setCode(v);
-                  if (v.length === 6) verify(v);
+                  if (v.length === 6) void verify(v);
                 }}
                 placeholder="000000"
               />

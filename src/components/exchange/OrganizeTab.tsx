@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   Gift,
+  KeyRound,
   Lock,
   LockOpen,
   Mail,
@@ -26,7 +27,7 @@ import {
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
 import { api } from "@/lib/api";
-import { firstName, formatMoney, isEmail } from "@/lib/format";
+import { firstName, formatMoney, isEmail, isSyntheticEmail } from "@/lib/format";
 import { Snow, Starburst } from "../art";
 import { EnvelopeReveal } from "../Envelope";
 import { DrawCeremony } from "../motion/DrawCeremony";
@@ -244,8 +245,12 @@ function SectionTitle({ icon, title, right }: { icon: React.ReactNode; title: st
 
 /* ---------------- People ---------------- */
 
-function inviteMessage(name: string, group: string, year: number, url: string) {
-  return `Hi ${firstName(name)}! You're in the ${group} Secret Santa for Christmas ${year}. Tap this link, enter your email, and open your envelope right away (no password or code needed):\n\n${url}\n\nThis link is just for you and works one time.`;
+function inviteMessage(name: string, group: string, year: number, url: string, code: string) {
+  return `Hi ${firstName(name)}! You're in the ${group} Secret Santa for Christmas ${year}. Tap this link to open your envelope right away (no email or password needed):\n\n${url}\n\nOr go to sealedsanta.com/login and enter your secret code: ${code}`;
+}
+
+function signInCodeMessage(name: string, group: string, code: string, url: string) {
+  return `Hi ${firstName(name)}! Here's your secret sign-in code for ${group} on Sealed Santa:\n\nCode: ${code}\n\nTap to sign right in (no email code needed): ${url}`;
 }
 
 function PeopleCard({ m, go }: { m: Model; go?: (tab: string, person?: string) => void }) {
@@ -417,10 +422,11 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
   const [edit, setEdit] = useState(false);
   const [revealOpen, setRevealOpen] = useState(false);
   const [confirm, setConfirm] = useState<"remove" | "reset" | null>(null);
-  const [link, setLink] = useState<{ url: string; message: string } | null>(null);
+  const [link, setLink] = useState<{ url: string; code: string; message: string; recovery?: boolean } | null>(null);
   const isMe = p.id === m.me?.id;
   const giftCount = (m.giftsByOwner.get(p.id) ?? []).length;
   const menuRef = useRef<HTMLDivElement>(null);
+  const manager = p.managedByMemberId ? m.people.find((x) => x.id === p.managedByMemberId) ?? null : null;
   const canPassPhoneReveal = m.drawn && !m.isWishlistOnlyMode && !p.joinedAt && !p.wishlistOnly;
 
   useEffect(() => {
@@ -433,11 +439,32 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
   const invite = async () => {
     setBusy(true);
     try {
-      const r = await api<{ url: string; name: string; groupName: string; year: number }>("createInvite", { exchangeId: m.ex.id, memberId: p.id });
-      const message = inviteMessage(r.name, r.groupName, r.year, r.url);
+      const r = await api<{ url: string; code: string; name: string; groupName: string; year: number }>("createInvite", {
+        exchangeId: m.ex.id,
+        memberId: p.id,
+      });
+      const message = inviteMessage(r.name, r.groupName, r.year, r.url, r.code);
       const ok = await copyText(message);
-      setLink({ url: r.url, message });
-      if (ok) toast.ok(`Invite for ${firstName(p.name)} copied. Paste it into a text.`);
+      setLink({ url: r.url, code: r.code, message });
+      if (ok) toast.ok(`Invite & code (${r.code}) for ${firstName(p.name)} copied.`);
+    } catch (e) {
+      toast.err(e);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const makeSignInCode = async () => {
+    setBusy(true);
+    try {
+      const r = await api<{ url: string; code: string; name: string; groupName: string }>("createSignInCode", {
+        exchangeId: m.ex.id,
+        memberId: p.id,
+      });
+      const message = signInCodeMessage(r.name, r.groupName, r.code, r.url);
+      const ok = await copyText(message);
+      setLink({ url: r.url, code: r.code, message, recovery: true });
+      if (ok) toast.ok(`Secret sign-in code (${r.code}) for ${firstName(p.name)} copied.`);
     } catch (e) {
       toast.err(e);
     } finally {
@@ -454,9 +481,9 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
             {p.name}
             {p.role === "organizer" ? <Pill tone="gold">Organizer</Pill> : null}
             {p.managedByMemberId && !p.wishlistOnly ? (
-              <Pill tone="gold">No email · In draw</Pill>
+              <Pill tone="gold">{manager ? `Via ${firstName(manager.name)}` : "No email · In draw"}</Pill>
             ) : p.managedByMemberId ? (
-              <Pill tone="teal">Kid list</Pill>
+              <Pill tone="teal">{manager ? `Via ${firstName(manager.name)}` : "Kid list"}</Pill>
             ) : p.wishlistOnly && !m.isWishlistOnlyMode ? (
               <Pill tone="teal">Lists only</Pill>
             ) : null}
@@ -464,9 +491,14 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
           </div>
           <div className="truncate text-[12.5px] text-muted">
             {p.managedByMemberId && !p.wishlistOnly ? (
-              <>No email needed · In draw · {giftCount} {giftCount === 1 ? "idea" : "ideas"}</>
+              <>
+                {manager ? `Managed on ${firstName(manager.name)}'s phone` : "No email needed"} · In draw · {giftCount}{" "}
+                {giftCount === 1 ? "idea" : "ideas"}
+              </>
             ) : p.managedByMemberId ? (
-              <>Managed kid wishlist · {giftCount} {giftCount === 1 ? "idea" : "ideas"}</>
+              <>
+                {manager ? `Managed by ${firstName(manager.name)}` : "Managed kid wishlist"} · {giftCount} {giftCount === 1 ? "idea" : "ideas"}
+              </>
             ) : p.joinedAt ? (
               <>
                 <span className="mr-1 inline-block h-1.5 w-1.5 rounded-full bg-[#3f8a5a] align-middle" />
@@ -512,7 +544,7 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
                 animate={{ opacity: 1, y: 0, scale: 1 }}
                 className="absolute right-0 top-10 z-30 w-60 overflow-hidden rounded-xl border border-[var(--line)] bg-card py-1 shadow-[var(--shadow-lg)]"
               >
-              {p.email ? (
+              {p.email && !isSyntheticEmail(p.email) ? (
                 <div className="border-b border-[var(--line)] px-3 pb-2 pt-1.5">
                   <div className="text-[11px] font-semibold uppercase tracking-wider text-muted">Email</div>
                   <div className="truncate text-[13px] text-ink">{p.email}</div>
@@ -562,12 +594,17 @@ function PersonRow({ p, m, go }: { p: Person; m: Model; go?: (tab: string, perso
                 </MenuItem>
               ) : null}
               {p.joinedAt ? (
-                <MenuItem icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), setConfirm("reset"))}>
-                  Reset their sign-in
-                </MenuItem>
+                <>
+                  <MenuItem icon={<KeyRound className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), void makeSignInCode())}>
+                    Secret sign-in code
+                  </MenuItem>
+                  <MenuItem icon={<RotateCcw className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), setConfirm("reset"))}>
+                    Reset their sign-in
+                  </MenuItem>
+                </>
               ) : (
-                <MenuItem icon={<Send className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), invite())}>
-                  Copy sign-in link
+                <MenuItem icon={<KeyRound className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), void invite())}>
+                  Copy invite &amp; secret code
                 </MenuItem>
               )}
               <MenuItem danger icon={<Trash2 className="h-3.5 w-3.5" />} onClick={() => (setMenu(false), setConfirm("remove"))}>
@@ -750,12 +787,39 @@ function MenuItem({ icon, children, onClick, danger }: { icon: React.ReactNode; 
   );
 }
 
-function InviteModal({ link, name, onClose }: { link: { url: string; message: string } | null; name: string; onClose: () => void }) {
+function InviteModal({
+  link,
+  name,
+  onClose,
+}: {
+  link: { url: string; code: string; message: string; recovery?: boolean } | null;
+  name: string;
+  onClose: () => void;
+}) {
   const toast = useToast();
   const canShare = typeof navigator !== "undefined" && typeof navigator.share === "function";
   return (
-    <Modal open={!!link} onClose={onClose} title={`Invite ${firstName(name)}`}>
-      <p className="text-[13.5px] text-muted">Copied to your clipboard. Paste it into a text or email to {firstName(name)}.</p>
+    <Modal open={!!link} onClose={onClose} title={link?.recovery ? `Secret sign-in code for ${firstName(name)}` : `Invite ${firstName(name)}`}>
+      {link?.code ? (
+        <div className="mb-3 flex items-center justify-between gap-3 rounded-2xl border border-gold/55 bg-gold/20 px-4 py-3">
+          <div>
+            <div className="text-[11px] font-bold uppercase tracking-wider text-[#7c4d12]">Secret code (no email needed)</div>
+            <div className="font-display text-[26px] font-bold tracking-[0.14em] text-pine">{link.code}</div>
+          </div>
+          <Button
+            size="sm"
+            variant="secondary"
+            icon={<Copy className="h-3.5 w-3.5" />}
+            onClick={async () => ((await copyText(link.code)) ? toast.ok(`Copied code ${link.code}.`) : toast.err("Couldn't copy code."))}
+          >
+            Copy code
+          </Button>
+        </div>
+      ) : null}
+      <p className="text-[13.5px] text-muted">
+        Copied to your clipboard. Paste into a text to {firstName(name)} — they can tap the link or enter the secret code at{" "}
+        <span className="font-semibold text-pine">sealedsanta.com/login</span>.
+      </p>
       <div className="mt-3 overflow-hidden whitespace-pre-line break-words rounded-2xl bg-teal/20 p-4 text-[14px] leading-relaxed text-ink ring-1 ring-teal/50 [overflow-wrap:anywhere]">
         {link?.message}
       </div>
@@ -788,7 +852,11 @@ function InviteModal({ link, name, onClose }: { link: { url: string; message: st
           Done
         </Button>
       </div>
-      <p className="mt-3 text-[12px] text-muted">Each link works once. Making a new one cancels the old one.</p>
+      <p className="mt-3 text-[12px] text-muted">
+        {link?.recovery
+          ? "Works once within 24 hours and signs them straight into their account without an email code."
+          : "Works once. Making a new one cancels the old link and code."}
+      </p>
     </Modal>
   );
 }
@@ -796,15 +864,19 @@ function InviteModal({ link, name, onClose }: { link: { url: string; message: st
 function EditPerson({ open, onClose, p, m }: { open: boolean; onClose: () => void; p: Person; m: Model }) {
   const toast = useToast();
   const [name, setName] = useState(p.name);
-  const [email, setEmail] = useState(p.email ?? "");
+  const [email, setEmail] = useState(isSyntheticEmail(p.email) ? "" : p.email ?? "");
+  const [managedBy, setManagedBy] = useState(p.managedByMemberId ?? "");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [wasOpen, setWasOpen] = useState(open);
+  const joinedManagers = m.people.filter((x) => x.id !== p.id && !!x.joinedAt);
+
   if (open !== wasOpen) {
     setWasOpen(open);
     if (open) {
       setName(p.name);
-      setEmail(p.email ?? "");
+      setEmail(isSyntheticEmail(p.email) ? "" : p.email ?? "");
+      setManagedBy(p.managedByMemberId ?? "");
       setError("");
     }
   }
@@ -821,7 +893,7 @@ function EditPerson({ open, onClose, p, m }: { open: boolean; onClose: () => voi
               exchangeId: m.ex.id,
               memberId: p.id,
               name,
-              ...(p.joinedAt ? {} : { email }),
+              ...(p.joinedAt ? {} : { email, managedByMemberId: managedBy || null }),
             });
             toast.ok("Saved.");
             onClose();
@@ -836,9 +908,26 @@ function EditPerson({ open, onClose, p, m }: { open: boolean; onClose: () => voi
           <input className="input" value={name} onChange={(e) => setName(e.target.value)} maxLength={40} />
         </Field>
         {!p.joinedAt ? (
-          <Field label="Email (optional)" hint="If set, only this email can use their invite.">
-            <input className="input" value={email} onChange={(e) => setEmail(e.target.value)} inputMode="email" />
-          </Field>
+          <>
+            <Field
+              label="No email? Share through someone's phone"
+              hint="That person will see a pass-the-phone envelope for them on My Match and can help with their wishlist."
+            >
+              <select className="input" value={managedBy} onChange={(e) => setManagedBy(e.target.value)}>
+                <option value="">None — joins on their own (link or secret code)</option>
+                {joinedManagers.map((mgr) => (
+                  <option key={mgr.id} value={mgr.id}>
+                    Manage through {mgr.name}
+                  </option>
+                ))}
+              </select>
+            </Field>
+            {!managedBy ? (
+              <Field label="Email (optional)" hint="Leave blank so they can join with any email or a secret code.">
+                <input className="input" value={email} onChange={(e) => setEmail(e.target.value)} inputMode="email" />
+              </Field>
+            ) : null}
+          </>
         ) : null}
         {error ? <p className="text-[13px] font-medium text-coral-2">{error}</p> : null}
         <div className="flex justify-end gap-2">
